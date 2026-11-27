@@ -1,3 +1,5 @@
+import { parseIngredientLine } from './ingredients.js';
+
 const INGREDIENT_HEADER = /^ingredients?(?:\s|$)/i;
 const DIRECTION_HEADER = /^(?:directions?|instructions?|method|preparation|steps?)(?:\s|$)/i;
 const RECIPE_TYPE = /(?:^|[\s/])Recipe(?:\s|$)/i;
@@ -48,7 +50,7 @@ function parseGroupedLines(lines, kind) {
     }
 
     result.push(kind === 'ingredient'
-      ? { id: makeId(), section, originalLine: line, text: line }
+      ? { id: makeId(), section, originalLine: line, text: line, parsedQuantity: parseIngredientLine(line) }
       : { id: makeId(), section, position: result.length, sourceText: line, text: line, sourceDurationMinutes: null, equipment: [] });
   }
   return result;
@@ -307,6 +309,7 @@ export function recipeFromEditor(draft, dinnerId, values) {
   return {
     ...draft,
     dinnerId,
+    multiplier: Number(draft.multiplier) > 0 ? Number(draft.multiplier) : 1,
     title: values.title.trim() || draft.title,
     sourceUrl: values.sourceUrl.trim(),
     yieldText: values.yieldText.trim(),

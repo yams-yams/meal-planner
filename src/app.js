@@ -1,5 +1,6 @@
 import { localStore } from './db.js';
 import { importRecipeUrl, parsePastedRecipe, recipeEditorText, recipeFromEditor } from './recipe-parser.js';
+import { buildGroceryRows, createManualGroceryItem, scaleDirectionText } from './groceries.js';
 
 const state = {
   dinners: [],
@@ -10,6 +11,7 @@ const state = {
   recipeError: '',
   recipeMessage: '',
   recipes: [],
+  activeStoreFilter: 'all',
 };
 
 const elements = {
@@ -46,6 +48,11 @@ const viewContent = {
     body: 'The Cook view will organize the active steps, waits, and checkpoints around your serving time.',
   },
 };
+const STORE_FILTERS = [
+  ['all', 'All items'], ['unassigned', 'Unassigned'], ['Harris Teeter', 'Harris Teeter'],
+  ['Trader Joe’s', 'Trader Joe’s'], ['Costco', 'Costco'], ['Other store', 'Other store'], ['home', 'Have at home'],
+];
+const STORE_OPTIONS = ['', 'Harris Teeter', 'Trader Joe’s', 'Costco', 'Other store', 'Have at home'];
 
 function makeElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -145,6 +152,11 @@ function renderPlan() {
 
   if (state.activeView === 'recipes') {
     void renderRecipes(dinner);
+    return;
+  }
+
+  if (state.activeView === 'shopping') {
+    void renderShopping(dinner);
     return;
   }
 
@@ -352,6 +364,7 @@ function appendSavedRecipes(workspace, dinnerId) {
 
   const list = makeElement('div', 'saved-recipes-list');
   for (const recipe of state.recipes) {
+    if (recipe.dinnerId !== dinnerId) continue;
     const card = makeElement('article', 'saved-recipe-card');
     const titleRow = makeElement('div', 'saved-recipe-title-row');
     const titleCopy = makeElement('div');
@@ -379,11 +392,42 @@ function appendSavedRecipes(workspace, dinnerId) {
     detailRow.append(makeElement('span', '', `${recipe.directions?.length ?? 0} steps`));
     card.append(detailRow);
 
+    const scaleRow = makeElement('div', 'recipe-scale-row');
+    const scaleLabel = makeElement('span', 'scale-label', 'Scale');
+    scaleRow.append(scaleLabel);
+    for (const factor of [0.5, 1, 2]) {
+      const scaleButton = makeElement('button', `scale-button${(Number(recipe.multiplier) || 1) === factor ? ' is-active' : ''}`, `${factor}×`);
+      scaleButton.type = 'button';
+      scaleButton.dataset.action = 'scale-recipe';
+      scaleButton.dataset.recipeId = recipe.id;
+      scaleButton.dataset.factor = String(factor);
+      scaleRow.append(scaleButton);
+    }
+    const custom = document.createElement('input');
+    custom.type = 'number'; custom.min = '0.1'; custom.max = '100'; custom.step = 'any';
+    custom.value = String(Number(recipe.multiplier) || 1); custom.setAttribute('aria-label', `Custom scale for ${recipe.title}`);
+    custom.className = 'scale-input'; custom.dataset.recipeId = recipe.id;
+    const customButton = makeElement('button', 'button button-quiet scale-apply', 'Apply');
+    customButton.type = 'button'; customButton.dataset.action = 'scale-custom'; customButton.dataset.recipeId = recipe.id;
+    scaleRow.append(custom, customButton);
+    const multiplier = Number(recipe.multiplier) || 1;
+    const servings = recipe.baseServings ? ` · ${Number((recipe.baseServings * multiplier).toFixed(2))} servings` : '';
+    scaleRow.append(makeElement('span', 'scaled-yield', `${multiplier}×${servings}`));
+    card.append(scaleRow);
+
+    if (recipe.directions?.length) {
+      const steps = makeElement('details', 'scaled-steps');
+      steps.append(makeElement('summary', '', 'Scaled cooking steps'));
+      const stepList = makeElement('ol');
+      for (const direction of recipe.directions) stepList.append(makeElement('li', '', scaleDirectionText(direction.text, recipe.ingredients, multiplier)));
+      steps.append(stepList);
+      card.append(steps);
+    }
+
     if (recipe.warnings?.length) {
       const warning = makeElement('p', 'saved-recipe-warning', recipe.warnings[0]);
       card.append(warning);
     }
-    if (recipe.dinnerId !== dinnerId) continue;
     list.append(card);
   }
   workspace.append(list);
@@ -409,6 +453,122 @@ async function renderRecipes(dinner) {
   }
   elements.planPlaceholder.classList.add('is-recipe-view');
   elements.planPlaceholder.replaceChildren(workspace);
+}
+
+async function setRecipeMultiplier(recipeId, rawFactor) {
+  const factor = Number(rawFactor);
+  if (!Number.isFinite(factor) || factor <= 0 || factor > 100) return;
+  const recipe = await localStore.get('recipes', recipeId);
+  if (!recipe || recipe.dinnerId !== state.selectedDinnerId) return;
+  await localStore.save('recipes', { ...recipe, multiplier: factor, updatedAt: new Date().toISOString() });
+  const dinner = state.dinners.find(item => item.id === state.selectedDinnerId);
+  if (dinner && state.activeView === 'recipes') await renderRecipes(dinner);
+}
+
+function makeStoreSelect(item) {
+  const select = document.createElement('select');
+  select.className = 'grocery-store-select';
+  select.setAttribute('aria-label', `Store for ${item.name}`);
+  select.dataset.itemId = item.id;
+  for (const optionValue of STORE_OPTIONS) {
+    const option = document.createElement('option');
+    option.value = optionValue;
+    option.textContent = optionValue || 'Choose store';
+    option.selected = item.store === optionValue;
+    select.append(option);
+  }
+  return select;
+}
+
+async function renderShopping(dinner) {
+  const dinnerId = dinner.id;
+  const workspace = makeElement('div', 'shopping-workspace');
+  const heading = makeElement('div', 'shopping-heading');
+  heading.append(makeElement('div', '', ''));
+  const titleBlock = heading.firstChild;
+  titleBlock.append(makeElement('h3', '', 'Shopping list'));
+  titleBlock.append(makeElement('p', '', 'Ingredients combine across recipes; each item keeps its recipe sources.'));
+  workspace.append(heading);
+  elements.planPlaceholder.classList.add('is-recipe-view');
+  elements.planPlaceholder.replaceChildren(workspace);
+
+  try {
+    const [recipes, existing] = await Promise.all([
+      localStore.listForDinner('recipes', dinnerId),
+      localStore.listForDinner('groceryItems', dinnerId),
+    ]);
+    if (state.selectedDinnerId !== dinnerId || state.activeView !== 'shopping') return;
+    const rows = buildGroceryRows(dinnerId, recipes, existing);
+    for (const row of rows) await localStore.save('groceryItems', row);
+
+    const filterBar = makeElement('div', 'shopping-filters');
+    for (const [filter, label] of STORE_FILTERS) {
+      const button = makeElement('button', `shopping-filter${state.activeStoreFilter === filter ? ' is-active' : ''}`, label);
+      button.type = 'button'; button.dataset.action = 'filter-store'; button.dataset.filter = filter;
+      filterBar.append(button);
+    }
+    workspace.append(filterBar);
+
+    const manualForm = makeElement('form', 'manual-item-form');
+    manualForm.id = 'manual-grocery-form';
+    const name = document.createElement('input'); name.className = 'text-input'; name.name = 'name'; name.placeholder = 'Add an item'; name.maxLength = 120; name.required = true;
+    const quantity = document.createElement('input'); quantity.className = 'text-input'; quantity.name = 'quantity'; quantity.placeholder = 'Quantity (optional)'; quantity.maxLength = 80;
+    const add = makeElement('button', 'button button-primary', 'Add item'); add.type = 'submit';
+    manualForm.append(name, quantity, add); workspace.append(manualForm);
+
+    let visible = rows.filter(item => item.active !== false);
+    if (state.activeStoreFilter === 'unassigned') visible = visible.filter(item => !item.store);
+    else if (state.activeStoreFilter === 'home') visible = visible.filter(item => item.store === 'Have at home');
+    else if (state.activeStoreFilter !== 'all') visible = visible.filter(item => item.store === state.activeStoreFilter);
+    const remaining = visible.filter(item => !item.checked).length;
+    workspace.append(makeElement('p', 'shopping-summary', `${remaining} item${remaining === 1 ? '' : 's'} to get · ${visible.filter(item => item.checked).length} checked`));
+
+    if (!visible.length) {
+      workspace.append(makeElement('p', 'shopping-empty', recipes.length ? 'No items in this store yet. Assign items from another view or add what you need.' : 'Add a recipe or a manual item to start this list.'));
+      return;
+    }
+    const byAisle = new Map();
+    for (const item of visible) {
+      const aisle = item.aisle || 'Other';
+      if (!byAisle.has(aisle)) byAisle.set(aisle, []);
+      byAisle.get(aisle).push(item);
+    }
+    const aisleOrder = ['Produce', 'Meat & seafood', 'Dairy & eggs', 'Bakery', 'Pantry', 'Frozen', 'Other'];
+    for (const aisle of aisleOrder.filter(item => byAisle.has(item))) {
+      const section = makeElement('section', 'shopping-aisle');
+      section.append(makeElement('h4', '', aisle));
+      for (const item of byAisle.get(aisle)) {
+        const row = makeElement('article', `grocery-row${item.checked ? ' is-checked' : ''}${item.needsReview ? ' needs-review' : ''}`);
+        const check = document.createElement('input'); check.type = 'checkbox'; check.checked = Boolean(item.checked); check.className = 'grocery-check'; check.dataset.itemId = item.id; check.setAttribute('aria-label', `Mark ${item.name} as ${item.checked ? 'not purchased' : 'purchased'}`);
+        const details = makeElement('div', 'grocery-item-copy');
+        const nameLine = makeElement('div', 'grocery-name-line'); nameLine.append(makeElement('strong', '', item.name));
+        if (item.optional) nameLine.append(makeElement('span', 'optional-tag', 'Optional'));
+        if (item.needsReview) nameLine.append(makeElement('span', 'review-tag', 'Quantity changed'));
+        details.append(nameLine, makeElement('p', 'grocery-quantity', item.quantityText ?? 'Amount not specified'));
+        if (item.contributions?.length) {
+          const disclosure = makeElement('details', 'grocery-sources');
+          disclosure.append(makeElement('summary', '', `${item.contributions.length} recipe ${item.contributions.length === 1 ? 'source' : 'sources'}`));
+          const sourceList = makeElement('ul');
+          for (const contribution of item.contributions) {
+            const source = makeElement('li'); source.append(makeElement('strong', '', contribution.recipeTitle));
+            source.append(document.createTextNode(`: ${contribution.scaledQuantity} — ${contribution.originalLine}`)); sourceList.append(source);
+          }
+          disclosure.append(sourceList); details.append(disclosure);
+        }
+        if (item.needsReview) {
+          const reviewButton = makeElement('button', 'button button-quiet review-quantity-button', 'Review new amount');
+          reviewButton.type = 'button'; reviewButton.dataset.action = 'review-quantity'; reviewButton.dataset.itemId = item.id; details.append(reviewButton);
+        }
+        const controls = makeElement('div', 'grocery-controls'); controls.append(makeStoreSelect(item));
+        row.append(check, details, controls); section.append(row);
+      }
+      workspace.append(section);
+    }
+  } catch (error) {
+    if (state.selectedDinnerId !== dinnerId || state.activeView !== 'shopping') return;
+    const message = makeElement('div', 'storage-error', `Couldn’t build this shopping list. ${error.message || 'Refresh and try again.'}`);
+    message.setAttribute('role', 'alert'); workspace.append(message);
+  }
 }
 
 function setImportMode(mode) {
@@ -453,6 +613,20 @@ async function saveRecipeReview(event) {
 
 async function handleRecipeFormSubmit(event) {
   const form = event.target;
+  if (form.id === 'manual-grocery-form') {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const values = new FormData(form);
+    const item = createManualGroceryItem(state.selectedDinnerId, values.get('name'), values.get('quantity'));
+    try {
+      await localStore.save('groceryItems', item);
+      await renderShopping(state.dinners.find(dinner => dinner.id === state.selectedDinnerId));
+    } catch (error) {
+      const message = makeElement('p', 'recipe-feedback is-error', `Couldn’t add this item. ${error.message || 'Please try again.'}`);
+      form.after(message);
+    }
+    return;
+  }
   if (form.id === 'recipe-review-form') {
     await saveRecipeReview(event);
     return;
@@ -581,6 +755,22 @@ async function handleClick(event) {
       state.recipeError = '';
       if (state.recipeDraft) await renderRecipes(state.dinners.find(item => item.id === state.selectedDinnerId));
     }
+    if (action === 'scale-recipe') await setRecipeMultiplier(actionTarget.dataset.recipeId, actionTarget.dataset.factor);
+    if (action === 'scale-custom') {
+      const input = elements.selectedDinner.querySelector(`.scale-input[data-recipe-id="${CSS.escape(actionTarget.dataset.recipeId)}"]`);
+      if (input) await setRecipeMultiplier(actionTarget.dataset.recipeId, input.value);
+    }
+    if (action === 'filter-store') {
+      state.activeStoreFilter = actionTarget.dataset.filter;
+      await renderShopping(state.dinners.find(item => item.id === state.selectedDinnerId));
+    }
+    if (action === 'review-quantity') {
+      const item = await localStore.get('groceryItems', actionTarget.dataset.itemId);
+      if (item) {
+        await localStore.save('groceryItems', { ...item, checked: false, checkedAmountBase: null, needsReview: false, updatedAt: new Date().toISOString() });
+        await renderShopping(state.dinners.find(entry => entry.id === state.selectedDinnerId));
+      }
+    }
   }
 
   const modeTarget = event.target.closest('[data-import-mode]');
@@ -593,9 +783,33 @@ async function handleClick(event) {
   }
 }
 
+async function handleGroceryChange(event) {
+  const dinner = state.dinners.find(item => item.id === state.selectedDinnerId);
+  if (!dinner || state.activeView !== 'shopping') return;
+  const target = event.target;
+  const itemId = target.dataset.itemId;
+  if (!itemId) return;
+  const item = await localStore.get('groceryItems', itemId);
+  if (!item || item.dinnerId !== dinner.id) return;
+  if (target.matches('.grocery-check')) {
+    const checked = target.checked;
+    await localStore.save('groceryItems', {
+      ...item,
+      checked,
+      checkedAmountBase: checked ? (item.amountBaseMax ?? item.amountBaseMin ?? null) : null,
+      needsReview: checked ? item.needsReview : false,
+      updatedAt: new Date().toISOString(),
+    });
+  } else if (target.matches('.grocery-store-select')) {
+    await localStore.save('groceryItems', { ...item, store: target.value, updatedAt: new Date().toISOString() });
+  } else return;
+  await renderShopping(dinner);
+}
+
 async function start() {
   document.addEventListener('click', handleClick);
   elements.selectedDinner.addEventListener('submit', handleRecipeFormSubmit);
+  elements.selectedDinner.addEventListener('change', handleGroceryChange);
   elements.dinnerForm.addEventListener('submit', createDinner);
 
   try {

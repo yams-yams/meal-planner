@@ -187,6 +187,45 @@ h2 { margin: 0; font: 700 23px/1.3 'Manrope', sans-serif; letter-spacing: -.65px
 .review-actions .button { min-height: 38px; font-size: 11px; }
 .recipe-review-form > .field-grid { gap: 12px; }
 .storage-error { padding: 24px; border: 1px solid #eccbc4; border-radius: 12px; color: #8c3e32; background: #fff6f3; font-size: 13px; line-height: 1.55; }
+.shopping-workspace { max-width: 900px; margin: 0 auto; }
+.shopping-heading h3 { margin: 0; font: 700 16px/1.4 'Manrope', sans-serif; }
+.shopping-heading p { margin: 5px 0 15px; color: var(--ink-soft); font-size: 12px; line-height: 1.55; }
+.shopping-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.shopping-filter { min-height: 32px; padding: 0 11px; border: 1px solid var(--line); border-radius: 18px; color: #637067; background: #fffefa; font-size: 10px; font-weight: 700; }
+.shopping-filter.is-active { border-color: #a8bfaa; color: var(--green-deep); background: #eef4eb; }
+.manual-item-form { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(140px, .8fr) auto; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcf8; }
+.manual-item-form .text-input { height: 38px; font-size: 11px; }
+.manual-item-form .button { min-height: 38px; font-size: 11px; }
+.shopping-summary { margin: 15px 0 8px; color: var(--ink-faint); font-size: 10px; }
+.shopping-aisle { margin-top: 13px; }
+.shopping-aisle h4 { margin: 0 0 6px; color: #526458; font: 700 11px/1.4 'Manrope', sans-serif; }
+.grocery-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(140px, 185px); align-items: start; gap: 11px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #fffefa; }
+.grocery-row + .grocery-row { margin-top: 6px; }
+.grocery-row.is-checked { background: #f7f9f4; }
+.grocery-row.is-checked .grocery-name-line strong { color: var(--ink-faint); text-decoration: line-through; }
+.grocery-row.needs-review { border-color: #e9d4a9; background: #fffaf0; }
+.grocery-check { width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--green); }
+.grocery-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.grocery-name-line strong { font-size: 12px; }
+.grocery-quantity { margin: 3px 0 0; color: var(--ink-soft); font-size: 10px; }
+.optional-tag, .review-tag { padding: 3px 6px; border-radius: 5px; color: #7b6a3d; background: #f5f0df; font-size: 9px; }
+.review-tag { color: #8b5d28; background: #f7e8c9; }
+.grocery-store-select { width: 100%; min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; color: #58665c; background: #fff; font-size: 10px; }
+.grocery-sources { margin-top: 7px; color: #7b877e; font-size: 10px; }
+.grocery-sources summary, .scaled-steps summary { cursor: pointer; font-weight: 650; }
+.grocery-sources ul { margin: 5px 0 0; padding-left: 16px; line-height: 1.55; }
+.review-quantity-button { min-height: 29px; margin-top: 7px; font-size: 10px; }
+.shopping-empty { padding: 22px 0; color: var(--ink-faint); font-size: 12px; }
+.recipe-scale-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 13px; }
+.scale-label, .scaled-yield { color: var(--ink-faint); font-size: 10px; }
+.scale-button { min-width: 39px; height: 29px; border: 1px solid var(--line); border-radius: 6px; color: #617067; background: white; font-size: 10px; font-weight: 700; }
+.scale-button.is-active { border-color: #aac0aa; color: var(--green-deep); background: #edf3e9; }
+.scale-input { width: 65px; height: 29px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; font-size: 10px; }
+.scale-apply { min-height: 29px; font-size: 10px; }
+.scaled-yield { margin-left: auto; }
+.scaled-steps { margin-top: 11px; padding-top: 9px; border-top: 1px solid var(--line); color: #69766d; font-size: 10px; }
+.scaled-steps ol { margin: 7px 0 0; padding-left: 19px; line-height: 1.6; }
+.scaled-steps li + li { margin-top: 4px; }
 
 @media (max-width: 850px) {
   .welcome-row { min-height: 270px; }
@@ -219,6 +258,9 @@ h2 { margin: 0; font: 700 23px/1.3 'Manrope', sans-serif; letter-spacing: -.65px
   .import-url-field { grid-template-columns: 1fr; gap: 7px; }
   .field-help { margin-left: 0; }
   .review-yield-row { grid-template-columns: 1fr; }
+  .manual-item-form { grid-template-columns: 1fr; }
+  .grocery-row { grid-template-columns: 20px minmax(0, 1fr); }
+  .grocery-controls { grid-column: 2; }
   .selected-dinner { margin-top: 28px; padding: 18px; }
   .selected-heading { align-items: flex-start; }
   .selected-heading .button { align-self: center; }
