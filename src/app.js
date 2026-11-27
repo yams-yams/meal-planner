@@ -2,6 +2,7 @@ import { localStore } from './db.js';
 import { importRecipeUrl, parsePastedRecipe, recipeEditorText, recipeFromEditor } from './recipe-parser.js';
 import { buildGroceryRows, createManualGroceryItem, scaleDirectionText } from './groceries.js';
 import { parseIngredientLine } from './ingredients.js';
+import { buildScheduleTasks, draftSchedule, durationLabel } from './scheduler.js';
 
 const state = {
   dinners: [],
@@ -158,6 +159,11 @@ function renderPlan() {
 
   if (state.activeView === 'shopping') {
     void renderShopping(dinner);
+    return;
+  }
+
+  if (state.activeView === 'prep' || state.activeView === 'cook') {
+    void renderSchedule(dinner, state.activeView);
     return;
   }
 
@@ -575,6 +581,107 @@ async function renderShopping(dinner) {
   }
 }
 
+function localDateTimeValue(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || !Number.isFinite(date.getTime())) return '';
+  const part = number => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())}T${part(date.getHours())}:${part(date.getMinutes())}`;
+}
+
+function parseSessionDate(value) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function dinnerServeAt(dinner) {
+  if (!dinner.date || !dinner.serveTime) return null;
+  return `${dinner.date}T${dinner.serveTime}:00`;
+}
+
+function renderTaskCard(task) {
+  const article = makeElement('article', `schedule-task${task.scheduleState === 'conflict' ? ' has-conflict' : ''}${task.alreadyPrepared ? ' is-prepared' : ''}`);
+  const info = makeElement('div', 'schedule-task-info');
+  const eyebrow = makeElement('p', 'schedule-task-meta', `${task.recipeTitle} · ${task.section} · ${task.engagement === 'passive' ? 'Passive wait' : 'Active work'}`);
+  info.append(eyebrow, makeElement('strong', 'schedule-task-title', task.title));
+  const details = [durationLabel(task)];
+  if (task.ovenTemperaturesF?.length) details.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
+  else if (task.ovenTemperatureF) details.push(`Oven ${task.ovenTemperatureF}°F`);
+  if (task.checkpoint) details.push('Checkpoint');
+  info.append(makeElement('p', 'schedule-task-detail', details.join(' · ')));
+  if (task.conflicts?.length) {
+    const labels = task.conflicts.map(conflict => ({
+      'active-step': 'Overlaps another active step',
+      'oven-temperature': 'Conflicts with another oven temperature',
+      prerequisite: 'A prerequisite finishes after this step starts',
+      'prep-session': 'Falls outside the Prep Session',
+      'serve-time': 'Finishes after serving time',
+    })[conflict.type] ?? conflict.type);
+    info.append(makeElement('p', 'schedule-conflict-label', [...new Set(labels)].join(' · ')));
+  } else if (task.scheduleState === 'conflict') {
+    info.append(makeElement('p', 'schedule-conflict-label', 'No conflict-free time was found in the draft window.'));
+  }
+  for (const warning of task.warnings ?? []) info.append(makeElement('p', 'schedule-warning-label', warning));
+  const controls = makeElement('div', 'schedule-task-controls');
+  if (task.alreadyPrepared) controls.append(makeElement('span', 'prepared-label', 'Already prepared'));
+  else {
+    const session = document.createElement('select');
+    session.className = 'task-session-select'; session.dataset.taskId = task.id; session.setAttribute('aria-label', `Schedule ${task.title} in`);
+    for (const value of ['Cook', 'Prep']) { const option = document.createElement('option'); option.value = value; option.textContent = value === 'Cook' ? 'Cook' : 'Prep Session'; option.selected = task.session === value; session.append(option); }
+    const time = document.createElement('input'); time.type = 'datetime-local'; time.className = 'task-time-input'; time.dataset.taskId = task.id; time.value = localDateTimeValue(task.startAt); time.setAttribute('aria-label', `Start time for ${task.title}`);
+    const duration = document.createElement('input'); duration.type = 'number'; duration.min = '1'; duration.max = '1440'; duration.value = String(task.plannedDurationMinutes); duration.className = 'task-duration-input'; duration.dataset.taskId = task.id; duration.setAttribute('aria-label', `Planned minutes for ${task.title}`);
+    const durationLabelElement = makeElement('label', 'task-duration-control'); durationLabelElement.append(document.createTextNode('Minutes '), duration);
+    controls.append(session, time, durationLabelElement);
+    const prepared = makeElement('button', 'button button-quiet mark-prepared-button', 'Already prepared'); prepared.type = 'button'; prepared.dataset.action = 'mark-prepared'; prepared.dataset.taskId = task.id; controls.append(prepared);
+  }
+  article.append(info, controls);
+  return article;
+}
+
+async function renderSchedule(dinner, view) {
+  const dinnerId = dinner.id;
+  const workspace = makeElement('div', 'schedule-workspace');
+  elements.planPlaceholder.classList.add('is-recipe-view');
+  elements.planPlaceholder.replaceChildren(workspace);
+  try {
+    const [recipes, existing] = await Promise.all([
+      localStore.listForDinner('recipes', dinnerId), localStore.listForDinner('tasks', dinnerId),
+    ]);
+    if (state.selectedDinnerId !== dinnerId || state.activeView !== view) return;
+    const tasks = buildScheduleTasks(dinnerId, recipes, existing);
+    const serveAt = dinnerServeAt(dinner);
+    const schedule = serveAt ? draftSchedule(tasks, { serveAt, prepEndAt: dinner.prepEndAt }) : tasks;
+    for (const task of schedule) await localStore.save('tasks', task);
+
+    const heading = makeElement('div', 'schedule-heading');
+    heading.append(makeElement('h3', '', view === 'prep' ? 'Prep Session' : 'Cook schedule'));
+    heading.append(makeElement('p', '', 'Drafted from recipe steps. Estimates are labeled; change a start time or move work to adjust the plan.'));
+    workspace.append(heading);
+
+    const settings = makeElement('div', 'schedule-settings');
+    if (view === 'cook') {
+      const serve = document.createElement('input'); serve.id = 'schedule-serve-at'; serve.type = 'datetime-local'; serve.className = 'schedule-setting-input'; serve.value = localDateTimeValue(serveAt); serve.dataset.setting = 'serveAt';
+      settings.append(makeField('Serve time', serve));
+    } else {
+      const prep = document.createElement('input'); prep.id = 'schedule-prep-end'; prep.type = 'datetime-local'; prep.className = 'schedule-setting-input'; prep.value = localDateTimeValue(dinner.prepEndAt); prep.dataset.setting = 'prepEndAt';
+      settings.append(makeField('Prep Session ends by', prep));
+    }
+    workspace.append(settings);
+    if (!serveAt) {
+      workspace.append(makeElement('p', 'schedule-empty', 'Set the dinner date and serve time to build a schedule.'));
+      return;
+    }
+    const shown = schedule.filter(task => task.session === (view === 'prep' ? 'Prep' : 'Cook'));
+    if (!shown.length) {
+      workspace.append(makeElement('p', 'schedule-empty', recipes.length ? 'No steps in this schedule yet. Move a step here from its session control.' : 'Add a recipe with directions to start a cooking plan.'));
+      return;
+    }
+    for (const task of shown) workspace.append(renderTaskCard(task));
+  } catch (error) {
+    if (state.selectedDinnerId !== dinnerId || state.activeView !== view) return;
+    workspace.append(makeElement('div', 'storage-error', `Couldn’t build this schedule. ${error.message || 'Refresh and try again.'}`));
+  }
+}
+
 function setImportMode(mode) {
   state.recipeMode = mode;
   state.recipeError = '';
@@ -775,6 +882,13 @@ async function handleClick(event) {
         await renderShopping(state.dinners.find(entry => entry.id === state.selectedDinnerId));
       }
     }
+    if (action === 'mark-prepared') {
+      const task = await localStore.get('tasks', actionTarget.dataset.taskId);
+      if (task?.dinnerId === state.selectedDinnerId) {
+        await localStore.save('tasks', { ...task, alreadyPrepared: true, startAt: null, endAt: null, updatedAt: new Date().toISOString() });
+        await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
+      }
+    }
   }
 
   const modeTarget = event.target.closest('[data-import-mode]');
@@ -810,10 +924,51 @@ async function handleGroceryChange(event) {
   await renderShopping(dinner);
 }
 
+async function handleScheduleChange(event) {
+  const dinner = state.dinners.find(item => item.id === state.selectedDinnerId);
+  if (!dinner || !['prep', 'cook'].includes(state.activeView)) return;
+  const target = event.target;
+  if (target.matches('.schedule-setting-input')) {
+    const value = target.value;
+    if (target.dataset.setting === 'serveAt') {
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime())) return;
+      dinner.date = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      dinner.serveTime = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    } else {
+      dinner.prepEndAt = parseSessionDate(value);
+    }
+    dinner.updatedAt = new Date().toISOString();
+    await localStore.save('dinners', dinner);
+    render();
+    return;
+  }
+  const taskId = target.dataset.taskId;
+  if (!taskId) return;
+  const task = await localStore.get('tasks', taskId);
+  if (!task || task.dinnerId !== dinner.id) return;
+  let updated = { ...task, updatedAt: new Date().toISOString() };
+  if (target.matches('.task-session-select')) updated.session = target.value;
+  else if (target.matches('.task-time-input')) {
+    const start = parseSessionDate(target.value);
+    if (!start) return;
+    updated.startAt = start;
+    updated.endAt = new Date(new Date(start).getTime() + Number(task.plannedDurationMinutes || 1) * 60_000).toISOString();
+    updated.manuallyPlaced = true;
+  } else if (target.matches('.task-duration-input')) {
+    const duration = Number(target.value);
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 1440) return;
+    updated.plannedDurationMinutes = duration;
+  } else return;
+  await localStore.save('tasks', updated);
+  await renderSchedule(dinner, state.activeView);
+}
+
 async function start() {
   document.addEventListener('click', handleClick);
   elements.selectedDinner.addEventListener('submit', handleRecipeFormSubmit);
   elements.selectedDinner.addEventListener('change', handleGroceryChange);
+  elements.selectedDinner.addEventListener('change', handleScheduleChange);
   elements.dinnerForm.addEventListener('submit', createDinner);
 
   try {
