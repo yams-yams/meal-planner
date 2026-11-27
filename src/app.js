@@ -1,6 +1,7 @@
 import { localStore } from './db.js';
 import { importRecipeUrl, parsePastedRecipe, recipeEditorText, recipeFromEditor } from './recipe-parser.js';
 import { buildGroceryRows, createManualGroceryItem, scaleDirectionText } from './groceries.js';
+import { parseIngredientLine } from './ingredients.js';
 
 const state = {
   dinners: [],
@@ -50,9 +51,9 @@ const viewContent = {
 };
 const STORE_FILTERS = [
   ['all', 'All items'], ['unassigned', 'Unassigned'], ['Harris Teeter', 'Harris Teeter'],
-  ['Trader Joe’s', 'Trader Joe’s'], ['Costco', 'Costco'], ['Other store', 'Other store'], ['home', 'Have at home'],
+  ['Trader Joe’s', 'Trader Joe’s'], ['Costco', 'Costco'], ['Other', 'Other'], ['home', 'Have at home'],
 ];
-const STORE_OPTIONS = ['', 'Harris Teeter', 'Trader Joe’s', 'Costco', 'Other store', 'Have at home'];
+const STORE_OPTIONS = ['', 'Harris Teeter', 'Trader Joe’s', 'Costco', 'Other', 'Have at home'];
 
 function makeElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -418,6 +419,9 @@ function appendSavedRecipes(workspace, dinnerId) {
     if (recipe.directions?.length) {
       const steps = makeElement('details', 'scaled-steps');
       steps.append(makeElement('summary', '', 'Scaled cooking steps'));
+      const ingredientNames = (recipe.ingredients ?? []).map(item => (item.parsedQuantity ?? parseIngredientLine(item.originalLine ?? item.text)).canonicalName).filter(Boolean);
+      const ambiguous = ingredientNames.some((name, index) => ingredientNames.indexOf(name) !== index);
+      if (ambiguous && multiplier !== 1) steps.append(makeElement('p', 'scaling-note', 'Repeated ingredient lines can make a direction amount ambiguous. Check these scaled steps against the recipe.'));
       const stepList = makeElement('ol');
       for (const direction of recipe.directions) stepList.append(makeElement('li', '', scaleDirectionText(direction.text, recipe.ingredients, multiplier)));
       steps.append(stepList);
