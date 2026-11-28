@@ -38,7 +38,7 @@ function parseGroupedLines(lines, kind) {
   const result = [];
   let section = 'Main';
   for (const rawLine of lines) {
-    const line = tidy(rawLine).replace(/^(?:[-*•]|\d+[.)])\s*/, '');
+    const line = tidy(rawLine).replace(/^(?:[-*•]\s*|\d+[.)]\s+)/, '');
     if (!line) continue;
 
     const normalized = line.replace(/:$/, '').trim();
