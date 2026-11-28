@@ -250,25 +250,26 @@ export async function importRecipeUrl(value) {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
   try {
-    response = await fetch(url, {
-      headers: { Accept: 'text/html,application/xhtml+xml' },
-      redirect: 'follow',
-      credentials: 'omit',
+    response = await fetch('/api/import-recipe', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.href }),
       signal: controller.signal,
     });
   } catch {
-    throw new Error(controller.signal.aborted ? 'The recipe page took too long to load. Paste the recipe text instead.' : 'This site did not allow browser access. Paste the recipe text instead.');
+    throw new Error(controller.signal.aborted
+      ? 'The recipe page took too long to load. Paste the recipe text instead.'
+      : 'MealPlanner’s recipe import service could not be reached. Start the app with `node server.cjs` or deploy its API function.');
   } finally {
     window.clearTimeout(timeoutId);
   }
-  if (!response.ok) throw new Error(`The recipe page returned ${response.status}. Paste its recipe text instead.`);
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) throw new Error('This link did not return a recipe webpage. Paste the recipe text instead.');
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(result?.error || `Recipe import failed (${response.status}). Paste the recipe text instead.`);
+  if (typeof result?.html !== 'string') throw new Error('The recipe import service returned no webpage content. Paste the recipe text instead.');
 
-  const html = await response.text();
-  if (html.length > 5_000_000) throw new Error('This page is too large to import in the browser. Paste only the recipe text instead.');
+  const html = result.html;
   const document = new DOMParser().parseFromString(html, 'text/html');
-  const finalUrl = validateRecipeUrl(response.url || url.href);
+  const finalUrl = validateRecipeUrl(result.finalUrl || url.href);
   const node = collectJsonLd(document);
   if (node) return fromSchema(node, finalUrl.href);
 
@@ -306,6 +307,11 @@ export function recipeFromEditor(draft, dinnerId, values) {
     const previous = prior.find(candidate => (candidate[textKey] ?? candidate.text) === item.text);
     return previous ? { ...item, id: previous.id, sourceText: previous.sourceText ?? item.sourceText } : item;
   });
+  const retainedWarnings = (draft.warnings ?? []).filter(warning => !(
+    (/no yield/i.test(warning) && values.yieldText.trim()) ||
+    (/no ingredient lines/i.test(warning) && parsed.ingredients.length) ||
+    (/no direction steps/i.test(warning) && parsed.directions.length)
+  ));
   return {
     ...draft,
     dinnerId,
@@ -329,7 +335,7 @@ export function recipeFromEditor(draft, dinnerId, values) {
     equipment: String(values.equipment ?? '').split('\n').map(tidy).filter(Boolean),
     updatedAt: new Date().toISOString(),
     warnings: [...new Set([
-      ...(draft.warnings ?? []),
+      ...retainedWarnings,
       ...(!values.yieldText.trim() ? ['No yield found. Add a serving count if you know it.'] : []),
       ...(parsed.ingredients.length === 0 ? ['No ingredient lines were added.'] : []),
       ...(parsed.directions.length === 0 ? ['No direction steps were added.'] : []),

@@ -175,6 +175,7 @@ h2 { margin: 0; font: 700 23px/1.3 'Manrope', sans-serif; letter-spacing: -.65px
 .review-icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; color: #4c7d59; background: #eaf1e7; font-size: 17px; font-weight: 700; }
 .review-heading h3 { margin: 0; font: 700 16px/1.4 'Manrope', sans-serif; }
 .review-heading p { margin: 3px 0 0; color: var(--ink-soft); font-size: 11px; }
+.review-required-note { margin: -5px 0 0; color: var(--ink-faint); font-size: 10px; }
 .review-warnings { padding: 11px 13px; border: 1px solid #ecdbb3; border-radius: 8px; color: #725a2c; background: #fbf6e8; font-size: 10px; line-height: 1.5; }
 .review-warnings strong { font-size: 11px; }
 .review-warnings ul { margin: 5px 0 0; padding-left: 16px; }

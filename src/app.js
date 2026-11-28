@@ -215,7 +215,7 @@ function appendRecipeImport(workspace) {
   link.autocomplete = 'url';
   link.required = true;
   linkPanel.append(makeField('Recipe webpage URL', link, 'import-url-field'));
-  const linkHelp = makeElement('p', 'field-help', 'Some websites block browser access. If that happens, paste the recipe text instead.');
+  const linkHelp = makeElement('p', 'field-help', 'MealPlanner fetches recipe pages through its import service. If a site blocks the request, paste the recipe text instead.');
   linkPanel.append(linkHelp);
   const linkButton = makeElement('button', 'button button-primary', 'Read recipe link');
   linkButton.type = 'submit';
@@ -261,6 +261,7 @@ function appendRecipeReview(workspace, dinner) {
   const draft = state.recipeDraft;
   const review = makeElement('form', 'recipe-review-form');
   review.id = 'recipe-review-form';
+  review.noValidate = true;
   const heading = makeElement('div', 'review-heading');
   heading.append(makeElement('div', 'review-icon', '✓'));
   const headingCopy = makeElement('div');
@@ -268,6 +269,12 @@ function appendRecipeReview(workspace, dinner) {
   headingCopy.append(makeElement('p', '', 'Check the imported details and make corrections before saving.'));
   heading.append(headingCopy);
   review.append(heading);
+  review.append(makeElement('p', 'review-required-note', '* Required before saving'));
+  if (state.recipeError) {
+    const message = makeElement('p', 'recipe-feedback is-error', state.recipeError);
+    message.setAttribute('role', 'alert');
+    review.append(message);
+  }
 
   if (draft.warnings?.length) {
     const warningBox = makeElement('div', 'review-warnings');
@@ -284,6 +291,7 @@ function appendRecipeReview(workspace, dinner) {
   title.className = 'text-input';
   title.value = draft.title ?? '';
   title.required = true;
+  title.dataset.requiredRecipeField = 'true';
   title.maxLength = 160;
   review.append(makeField('Recipe title', title));
 
@@ -321,6 +329,8 @@ function appendRecipeReview(workspace, dinner) {
   ingredients.className = 'text-input textarea-input review-textarea';
   ingredients.value = recipeEditorText(draft, 'ingredients');
   ingredients.placeholder = 'List each ingredient on its own line';
+  ingredients.required = true;
+  ingredients.dataset.requiredRecipeField = 'true';
   review.append(makeField('Ingredients', ingredients, 'review-textarea-field'));
 
   const directions = document.createElement('textarea');
@@ -329,6 +339,8 @@ function appendRecipeReview(workspace, dinner) {
   directions.className = 'text-input textarea-input review-textarea';
   directions.value = recipeEditorText(draft, 'directions');
   directions.placeholder = 'Write each step on its own line';
+  directions.required = true;
+  directions.dataset.requiredRecipeField = 'true';
   review.append(makeField('Directions', directions, 'review-textarea-field'));
 
   const equipment = document.createElement('textarea');
@@ -795,10 +807,23 @@ function setImportMode(mode) {
 
 async function saveRecipeReview(event) {
   event.preventDefault();
-  if (!event.currentTarget.reportValidity()) return;
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  const requiredFields = [...form.querySelectorAll('[data-required-recipe-field]')];
+  for (const field of requiredFields) field.setCustomValidity(field.value.trim() ? '' : 'This field is required.');
+  if (!form.reportValidity()) {
+    state.recipeError = 'Add a recipe title, at least one ingredient, and at least one direction before saving.';
+    form.querySelector('.review-validation-message')?.remove();
+    const message = makeElement('p', 'recipe-feedback is-error review-validation-message', state.recipeError);
+    message.setAttribute('role', 'alert');
+    form.insertBefore(message, requiredFields[0]?.parentElement ?? form.firstChild);
+    return;
+  }
+  state.recipeError = '';
+  form.querySelector('.review-validation-message')?.remove();
   const dinnerId = state.selectedDinnerId;
   const currentDinner = state.dinners.find(item => item.id === dinnerId);
-  const formData = new FormData(event.currentTarget);
+  const formData = new FormData(form);
   const values = Object.fromEntries(formData.entries());
   const base = state.recipeDraft;
   const recipe = recipeFromEditor(base, dinnerId, values);
