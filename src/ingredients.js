@@ -90,6 +90,14 @@ function quantityPart(source) {
     rest = rest.slice(trailingPackage[0].length);
   }
 
+  // Recipe sites often include a second unit as a conversion, e.g. "2 kg / 2.4 lb potatoes".
+  // Keep the first quantity and remove the alternate measure from the ingredient name.
+  const alternateMeasure = rest.match(new RegExp(`^/\\s*(${NUMBER_TOKEN})(?:\\s*(?:-|–|—|\\bto\\b)\\s*(${NUMBER_TOKEN}))?` , 'i'));
+  if (alternateMeasure) {
+    const alternateUnit = matchUnit(rest.slice(alternateMeasure[0].length));
+    if (alternateUnit) rest = alternateUnit.text;
+  }
+
   return {
     amount: parseNumber(match[1]),
     amountMax: match[2] ? parseNumber(match[2]) : null,
@@ -108,7 +116,30 @@ function normalizeName(value) {
 }
 
 function displayName(value) {
-  return value.replace(/\s+/g, ' ').replace(/^[,;:\s]+|[,;:\s]+$/g, '').trim();
+  let depth = 0;
+  let clean = '';
+  for (const character of value) {
+    if (character === '(') { depth += 1; continue; }
+    if (character === ')') { if (depth) depth -= 1; continue; }
+    if (!depth) clean += character;
+  }
+  return clean.replace(/\s+/g, ' ').replace(/^[,;:\s]+|[,;:\s]+$/g, '').trim();
+}
+
+function splitAtTopLevelCommas(value) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === '(') depth += 1;
+    else if (value[index] === ')') depth = Math.max(0, depth - 1);
+    else if (value[index] === ',' && depth === 0) {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
 }
 
 export function parseIngredientLine(originalLine) {
@@ -133,7 +164,7 @@ export function parseIngredientLine(originalLine) {
     }
   }
 
-  const fragments = remainder.split(/\s*,\s*/);
+  const fragments = splitAtTopLevelCommas(remainder).map(fragment => fragment.trim());
   const mainText = displayName(fragments.shift() ?? '')
     .replace(/^of\s+/i, '')
     .replace(/\b(?:to taste|as needed|for serving|optional)\b/gi, ' ')
