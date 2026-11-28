@@ -683,6 +683,22 @@ function scheduleTimeLabel(value, serveAtMs) {
   return state.scheduleTimeMode === 'countdown' ? countdownLabel(value, serveAtMs) : formatClock(value);
 }
 
+function ganttTaskTitle(value, maxCharacters) {
+  const title = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (maxCharacters < 1) return '';
+  const colon = title.indexOf(':');
+  if (colon > 0) {
+    const stepName = title.slice(0, colon + 1).trim();
+    if (stepName.length <= maxCharacters) return stepName;
+  }
+  if (title.length <= maxCharacters) return title;
+  const start = title.slice(0, maxCharacters + 1);
+  const punctuation = Math.max(start.lastIndexOf('.'), start.lastIndexOf(';'), start.lastIndexOf(','));
+  const wordBoundary = start.lastIndexOf(' ');
+  const end = punctuation >= maxCharacters * 0.6 ? punctuation + 1 : wordBoundary > 0 ? wordBoundary : maxCharacters;
+  return `${title.slice(0, end).trimEnd()}…`;
+}
+
 function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
   const scheduled = tasks.filter(task => !task.alreadyPrepared && task.startAt && task.endAt && Number.isFinite(new Date(task.startAt).getTime()) && Number.isFinite(new Date(task.endAt).getTime()));
   const prepared = tasks.filter(task => task.alreadyPrepared);
@@ -697,12 +713,10 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     const firstSequence = column => Math.min(...column.tasks.map(task => Number(task.sequence ?? task.position ?? 0)));
     const orderedRecipeColumns = [...recipeColumns.entries()].sort((a, b) => firstSequence(a[1]) - firstSequence(b[1]));
     const serveAtMs = new Date(dinnerServeAt(dinner)).getTime();
-    const minBlockHeight = state.scheduleMode === 'detailed' ? 72 : 48;
     const items = scheduled.map(task => ({
       task,
       start: new Date(task.startAt).getTime(),
       end: new Date(task.endAt).getTime(),
-      visualHeight: Math.max(minBlockHeight, Number(task.plannedDurationMinutes || 1) * 2.5),
     }));
     const earliest = Math.min(...items.map(item => item.start));
     const latest = Math.max(serveAtMs, ...items.map(item => item.end));
@@ -711,6 +725,7 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     const axisEnd = Math.ceil(latest / tickMs) * tickMs;
     const totalMinutes = Math.max(30, (axisEnd - axisStart) / 60_000);
     const pixelsPerMinute = Math.min(6, Math.max(3, 1_500 / totalMinutes));
+    for (const item of items) item.visualHeight = Math.max(1, ((item.end - item.start) / 60_000) * pixelsPerMinute);
     const chartHeight = Math.max(250, totalMinutes * pixelsPerMinute + 14);
     const chart = makeElement('div', `gantt-chart${state.scheduleMode === 'detailed' ? ' is-detailed' : ' is-overview'}`);
     chart.setAttribute('role', 'group');
@@ -756,7 +771,7 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
       const recipeId = item.task.recipeId;
       const top = ((item.start - axisStart) / 60_000) * pixelsPerMinute;
       const laneBottoms = bottomsByRecipe.get(recipeId) ?? [];
-      let track = laneBottoms.findIndex(bottom => bottom + 4 <= top);
+      let track = laneBottoms.findIndex(bottom => bottom <= top + 0.01);
       if (track < 0) track = laneBottoms.length;
       laneBottoms[track] = top + item.visualHeight;
       bottomsByRecipe.set(recipeId, laneBottoms);
@@ -766,7 +781,7 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     for (const item of sorted) {
       const recipeId = item.task.recipeId;
       const task = item.task;
-      const block = makeElement('button', `gantt-task${task.engagement === 'passive' ? ' is-passive' : ' is-active-work'}${task.scheduleState === 'conflict' || task.conflicts?.length ? ' has-conflict' : ''}${state.scheduleSelectedTaskId === task.id ? ' is-selected' : ''}`);
+      const block = makeElement('button', `gantt-task${task.engagement === 'passive' ? ' is-passive' : ' is-active-work'}${item.visualHeight < 42 ? ' is-compact' : ''}${item.visualHeight < 18 ? ' is-tiny' : ''}${task.scheduleState === 'conflict' || task.conflicts?.length ? ' has-conflict' : ''}${state.scheduleSelectedTaskId === task.id ? ' is-selected' : ''}`);
       block.type = 'button';
       block.dataset.action = 'schedule-task-select';
       block.dataset.taskId = task.id;
@@ -777,9 +792,18 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
       block.style.height = `${item.visualHeight}px`;
       block.style.left = `calc(${item.track * 100 / trackCount}% + 3px)`;
       block.style.width = `calc(${100 / trackCount}% - 6px)`;
-      block.append(makeElement('span', 'gantt-task-time', `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`));
-      block.append(makeElement('strong', 'gantt-task-title', task.title));
-      if (state.scheduleMode === 'detailed') {
+      const columnWidth = Math.max(180, (workspace.clientWidth - 78) / orderedRecipeColumns.length);
+      const barWidth = Math.max(80, columnWidth / trackCount - 12);
+      const showTime = item.visualHeight >= 38;
+      const showDetails = state.scheduleMode === 'detailed' && item.visualHeight >= 52;
+      if (showTime) block.append(makeElement('span', 'gantt-task-time', `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`));
+      const verticalPadding = item.visualHeight < 24 ? 2 : item.visualHeight < 42 ? 4 : 10;
+      const availableTitleHeight = item.visualHeight - verticalPadding - (showTime ? 14 : 0) - (showDetails ? 12 : 0);
+      const titleLines = Math.max(0, Math.floor(availableTitleHeight / 13));
+      const charactersPerLine = Math.max(10, Math.floor((barWidth - 16) / 6.5));
+      const titleText = ganttTaskTitle(task.title, charactersPerLine * Math.min(titleLines, 3));
+      if (titleText) block.append(makeElement('strong', 'gantt-task-title', titleText));
+      if (showDetails) {
         const detail = [durationLabel(task), task.engagement === 'passive' ? 'Passive wait' : 'Active work'];
         if (task.ovenTemperaturesF?.length) detail.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
         else if (task.ovenTemperatureF) detail.push(`Oven ${task.ovenTemperatureF}°F`);
