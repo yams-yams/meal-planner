@@ -14,6 +14,7 @@ const state = {
   recipeMessage: '',
   recipes: [],
   activeStoreFilter: 'all',
+  scheduleMode: 'overview',
 };
 
 const elements = {
@@ -598,11 +599,17 @@ function dinnerServeAt(dinner) {
   return `${dinner.date}T${dinner.serveTime}:00`;
 }
 
-function renderTaskCard(task) {
+function formatClock(value) {
+  const date = value ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date) : 'Time not set';
+}
+
+function renderTaskCard(task, allTasks = []) {
   const article = makeElement('article', `schedule-task${task.scheduleState === 'conflict' ? ' has-conflict' : ''}${task.alreadyPrepared ? ' is-prepared' : ''}`);
   const info = makeElement('div', 'schedule-task-info');
   const eyebrow = makeElement('p', 'schedule-task-meta', `${task.recipeTitle} · ${task.section} · ${task.engagement === 'passive' ? 'Passive wait' : 'Active work'}`);
   info.append(eyebrow, makeElement('strong', 'schedule-task-title', task.title));
+  if (task.startAt && task.endAt) info.append(makeElement('p', 'schedule-task-time', `${formatClock(task.startAt)}–${formatClock(task.endAt)}`));
   const details = [durationLabel(task)];
   if (task.ovenTemperaturesF?.length) details.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
   else if (task.ovenTemperatureF) details.push(`Oven ${task.ovenTemperatureF}°F`);
@@ -621,20 +628,60 @@ function renderTaskCard(task) {
     info.append(makeElement('p', 'schedule-conflict-label', 'No conflict-free time was found in the draft window.'));
   }
   for (const warning of task.warnings ?? []) info.append(makeElement('p', 'schedule-warning-label', warning));
+  const successors = allTasks.filter(candidate => candidate.prerequisiteIds?.includes(task.id));
+  const downstream = successors.find(candidate => candidate.session === 'Cook' && !candidate.alreadyPrepared);
+  if (task.session === 'Prep' && downstream) info.append(makeElement('p', 'prerequisite-note', `Needed before ${formatClock(downstream.startAt)} in Cook`));
   const controls = makeElement('div', 'schedule-task-controls');
   if (task.alreadyPrepared) controls.append(makeElement('span', 'prepared-label', 'Already prepared'));
   else {
-    const session = document.createElement('select');
-    session.className = 'task-session-select'; session.dataset.taskId = task.id; session.setAttribute('aria-label', `Schedule ${task.title} in`);
-    for (const value of ['Cook', 'Prep']) { const option = document.createElement('option'); option.value = value; option.textContent = value === 'Cook' ? 'Cook' : 'Prep Session'; option.selected = task.session === value; session.append(option); }
     const time = document.createElement('input'); time.type = 'datetime-local'; time.className = 'task-time-input'; time.dataset.taskId = task.id; time.value = localDateTimeValue(task.startAt); time.setAttribute('aria-label', `Start time for ${task.title}`);
     const duration = document.createElement('input'); duration.type = 'number'; duration.min = '1'; duration.max = '1440'; duration.value = String(task.plannedDurationMinutes); duration.className = 'task-duration-input'; duration.dataset.taskId = task.id; duration.setAttribute('aria-label', `Planned minutes for ${task.title}`);
     const durationLabelElement = makeElement('label', 'task-duration-control'); durationLabelElement.append(document.createTextNode('Minutes '), duration);
-    controls.append(session, time, durationLabelElement);
+    controls.append(time, durationLabelElement);
+    const move = makeElement('button', 'button button-quiet move-session-button', task.session === 'Cook' ? 'Move to Prep Session' : 'Return to Cook'); move.type = 'button'; move.dataset.action = 'move-task-session'; move.dataset.taskId = task.id; move.dataset.session = task.session === 'Cook' ? 'Prep' : 'Cook'; controls.append(move);
     const prepared = makeElement('button', 'button button-quiet mark-prepared-button', 'Already prepared'); prepared.type = 'button'; prepared.dataset.action = 'mark-prepared'; prepared.dataset.taskId = task.id; controls.append(prepared);
   }
   article.append(info, controls);
   return article;
+}
+
+function appendScheduleOverview(workspace, tasks, dinner, allTasks) {
+  const active = tasks.filter(task => !task.alreadyPrepared);
+  const groups = new Map();
+  for (const task of active) {
+    const key = `${task.recipeId}|${task.section}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(task);
+  }
+  const segments = [...groups.values()].map(steps => {
+    const startAt = steps.map(task => new Date(task.startAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.min(a, b), Infinity);
+    const endAt = steps.map(task => new Date(task.endAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
+    const first = steps[0];
+    return { steps: [...steps].sort((a, b) => a.position - b.position), startAt, endAt, recipeId: first.recipeId, section: first.section, title: first.section === 'Main' ? first.recipeTitle : `${first.recipeTitle} · ${first.section}` };
+  }).sort((a, b) => a.startAt - b.startAt);
+  for (const segment of segments) {
+    segment.overlaps = segments.some(other => other !== segment && segment.startAt < other.endAt && other.startAt < segment.endAt);
+    const disclosure = makeElement('details', 'overview-segment');
+    const summary = makeElement('summary', 'overview-segment-summary');
+    const time = segment.startAt === Infinity ? 'Time not set' : `${formatClock(segment.startAt)}–${formatClock(segment.endAt)}`;
+    summary.append(makeElement('span', 'overview-segment-time', time));
+    const title = makeElement('span', 'overview-segment-title', segment.title);
+    const meta = makeElement('span', 'overview-segment-meta', `${segment.steps.length} step${segment.steps.length === 1 ? '' : 's'}${segment.overlaps ? ' · overlaps another dish' : ''}`);
+    summary.append(title, meta); disclosure.append(summary);
+    for (const task of segment.steps) disclosure.append(renderTaskCard(task, allTasks));
+    workspace.append(disclosure);
+  }
+  const prepared = tasks.filter(task => task.alreadyPrepared);
+  if (prepared.length) {
+    const disclosure = makeElement('details', 'prepared-segment');
+    disclosure.append(makeElement('summary', '', `${prepared.length} step${prepared.length === 1 ? '' : 's'} already prepared`));
+    for (const task of prepared) disclosure.append(renderTaskCard(task, allTasks));
+    workspace.append(disclosure);
+  }
+  if (dinner.date && dinner.serveTime) {
+    const marker = new Date(`${dinner.date}T${dinner.serveTime}:00`);
+    workspace.append(makeElement('div', 'serve-marker', `Serve · ${formatClock(marker)}`));
+  }
 }
 
 async function renderSchedule(dinner, view) {
@@ -653,8 +700,18 @@ async function renderSchedule(dinner, view) {
     for (const task of schedule) await localStore.save('tasks', task);
 
     const heading = makeElement('div', 'schedule-heading');
-    heading.append(makeElement('h3', '', view === 'prep' ? 'Prep Session' : 'Cook schedule'));
-    heading.append(makeElement('p', '', 'Drafted from recipe steps. Estimates are labeled; change a start time or move work to adjust the plan.'));
+    const titleCopy = makeElement('div');
+    titleCopy.append(makeElement('h3', '', view === 'prep' ? 'Prep Session' : 'Cook schedule'));
+    titleCopy.append(makeElement('p', '', 'Drafted from recipe steps. Estimates are labeled; change a start time or move work to adjust the plan.'));
+    heading.append(titleCopy);
+    if (view === 'cook') {
+      const modes = makeElement('div', 'schedule-modes');
+      for (const [mode, label] of [['overview', 'Overview'], ['detailed', 'Detailed']]) {
+        const button = makeElement('button', `schedule-mode${state.scheduleMode === mode ? ' is-active' : ''}`, label);
+        button.type = 'button'; button.dataset.action = 'schedule-mode'; button.dataset.mode = mode; modes.append(button);
+      }
+      heading.append(modes);
+    }
     workspace.append(heading);
 
     const settings = makeElement('div', 'schedule-settings');
@@ -675,7 +732,8 @@ async function renderSchedule(dinner, view) {
       workspace.append(makeElement('p', 'schedule-empty', recipes.length ? 'No steps in this schedule yet. Move a step here from its session control.' : 'Add a recipe with directions to start a cooking plan.'));
       return;
     }
-    for (const task of shown) workspace.append(renderTaskCard(task));
+    if (view === 'cook' && state.scheduleMode === 'overview') appendScheduleOverview(workspace, shown, dinner, schedule);
+    else for (const task of shown) workspace.append(renderTaskCard(task, schedule));
   } catch (error) {
     if (state.selectedDinnerId !== dinnerId || state.activeView !== view) return;
     workspace.append(makeElement('div', 'storage-error', `Couldn’t build this schedule. ${error.message || 'Refresh and try again.'}`));
@@ -888,6 +946,17 @@ async function handleClick(event) {
         await localStore.save('tasks', { ...task, alreadyPrepared: true, startAt: null, endAt: null, updatedAt: new Date().toISOString() });
         await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
       }
+    }
+    if (action === 'move-task-session') {
+      const task = await localStore.get('tasks', actionTarget.dataset.taskId);
+      if (task?.dinnerId === state.selectedDinnerId) {
+        await localStore.save('tasks', { ...task, session: actionTarget.dataset.session, updatedAt: new Date().toISOString() });
+        await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
+      }
+    }
+    if (action === 'schedule-mode') {
+      state.scheduleMode = actionTarget.dataset.mode;
+      await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
     }
   }
 

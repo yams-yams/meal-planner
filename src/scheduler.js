@@ -116,17 +116,17 @@ function conflictsFor(task, start, end, scheduled) {
   return conflicts;
 }
 
-function placeLatest(task, deadline, scheduled, duration) {
-  let start = deadline - duration * MINUTE;
+function placeLatest(task, deadline, scheduled, duration, earliestStart = -Infinity) {
+  let start = Math.max(deadline - duration * MINUTE, earliestStart);
   if (task.engagement === 'passive' && !task.ovenTemperatureF && !task.ovenTemperaturesF?.length) return placementFor(task, start, duration);
   let attempts = 0;
-  while (attempts < 60 * 24 * 14) {
+  while (attempts < 60 * 24 * 14 && start >= earliestStart) {
     const end = start + duration * MINUTE;
     if (!conflictsFor(task, start, end, scheduled).length) return placementFor(task, start, duration);
     start -= MINUTE;
     attempts += 1;
   }
-  const placement = placementFor(task, start, duration);
+  const placement = placementFor(task, Math.max(start, earliestStart), duration);
   placement.scheduleState = 'conflict';
   return placement;
 }
@@ -156,10 +156,12 @@ export function draftSchedule(tasks, { serveAt, prepEndAt = null } = {}) {
     if (result.alreadyPrepared) continue;
     if (result.manuallyPlaced && asDate(result.startAt) && asDate(result.endAt)) continue;
     const following = (successors.get(task.id) ?? []).map(id => byId.get(id)).filter(item => item && !item.alreadyPrepared).map(item => asDate(item.startAt)?.getTime()).filter(Number.isFinite);
+    const prerequisiteEnds = (task.prerequisiteIds ?? []).map(id => byId.get(id)).filter(item => item && !item.alreadyPrepared).map(item => asDate(item.endAt)?.getTime()).filter(Number.isFinite);
+    const earliestStart = prerequisiteEnds.length ? Math.max(...prerequisiteEnds) : -Infinity;
     const isPrep = result.session === 'Prep';
     const deadline = Math.min(...following, isPrep && prepEnd ? prepEnd : serveTime);
     const duration = Math.max(1, Number(result.plannedDurationMinutes) || FALLBACK_MINUTES);
-    const placement = placeLatest(result, deadline, scheduled, duration);
+    const placement = placeLatest(result, deadline, scheduled, duration, earliestStart);
     byId.set(task.id, placement);
     scheduled.push(placement);
   }
