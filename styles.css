@@ -286,17 +286,15 @@ h2 { margin: 0; font: 700 23px/1.3 'Manrope', sans-serif; letter-spacing: -.65px
 .gantt-axis-tick { position: absolute; right: 7px; z-index: 2; padding: 2px 3px; transform: translateY(-50%); color: #6d7c71; background: #fafbf8; font-size: 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gantt-axis-tick.is-first { transform: none; }
 .gantt-plot { position: relative; display: grid; grid-column: 2 / -1; grid-template-columns: repeat(var(--gantt-columns), minmax(240px, 1fr)); min-width: 0; }
-.gantt-lane { position: relative; min-width: 240px; border-right: 1px solid var(--line); background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--gantt-tick-height) - 1px), #e9ede6 calc(var(--gantt-tick-height) - 1px), #e9ede6 var(--gantt-tick-height)); }
+.gantt-lane { position: relative; min-width: 240px; border-right: 1px solid var(--line); }
+.gantt-gridline { position: absolute; left: 0; right: 0; z-index: 1; border-top: 1px solid #e9ede6; pointer-events: none; }
 .gantt-task { position: absolute; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; overflow: hidden; padding: 5px 7px; border: 1px solid #8caa8c; border-radius: 6px; color: #294533; background: #e7f0e4; text-align: left; box-shadow: 0 1px 2px rgba(36, 58, 39, .08); }
-.gantt-task.is-compact { justify-content: center; gap: 1px; padding: 1px 5px; }
-.gantt-task.is-tiny { padding: 0 4px; border-radius: 4px; }
-.gantt-task.is-tiny .gantt-task-title { font-size: 8px; line-height: 1; }
 .gantt-task.is-passive { border-color: #cfb576; color: #65512d; background: #f8f0dc; }
 .gantt-task.has-conflict { border-color: #c87967; color: #783c31; background: #fff0eb; }
 .gantt-task.is-selected { outline: 2px solid #477554; outline-offset: 1px; z-index: 4; }
 .gantt-task-time { color: inherit; font-size: 9px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.gantt-task-title { display: -webkit-box; overflow: hidden; max-height: 2.6em; color: inherit; font-size: 10px; line-height: 1.3; line-clamp: 2; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.gantt-task-detail, .gantt-task-conflict { overflow: hidden; max-width: 100%; color: inherit; font-size: 8px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.gantt-task .gantt-task-title { max-width: 100%; color: inherit; font: 700 10px/1.3 'Manrope', sans-serif; overflow-wrap: anywhere; }
+.gantt-task-detail, .gantt-task-conflict { max-width: 100%; color: inherit; font-size: 8px; line-height: 1.25; overflow-wrap: anywhere; }
 .gantt-task-conflict { font-weight: 800; }
 .gantt-serve-line { position: absolute; left: 0; right: 0; z-index: 3; height: 0; border-top: 2px solid #3c6f55; pointer-events: none; }
 .gantt-serve-line span { position: absolute; top: -12px; right: 6px; padding: 2px 6px; border-radius: 4px; color: white; background: #3c6f55; font-size: 9px; font-weight: 700; }

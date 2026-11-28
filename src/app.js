@@ -683,20 +683,24 @@ function scheduleTimeLabel(value, serveAtMs) {
   return state.scheduleTimeMode === 'countdown' ? countdownLabel(value, serveAtMs) : formatClock(value);
 }
 
-function ganttTaskTitle(value, maxCharacters) {
-  const title = String(value ?? '').replace(/\s+/g, ' ').trim();
-  if (maxCharacters < 1) return '';
-  const colon = title.indexOf(':');
-  if (colon > 0) {
-    const stepName = title.slice(0, colon + 1).trim();
-    if (stepName.length <= maxCharacters) return stepName;
-  }
-  if (title.length <= maxCharacters) return title;
-  const start = title.slice(0, maxCharacters + 1);
-  const punctuation = Math.max(start.lastIndexOf('.'), start.lastIndexOf(';'), start.lastIndexOf(','));
-  const wordBoundary = start.lastIndexOf(' ');
-  const end = punctuation >= maxCharacters * 0.6 ? punctuation + 1 : wordBoundary > 0 ? wordBoundary : maxCharacters;
-  return `${title.slice(0, end).trimEnd()}…`;
+function ganttWrappedLines(value, width, font) {
+  const context = document.createElement('canvas').getContext('2d');
+  if (!context) return 1;
+  context.font = font;
+  return String(value ?? '').split(/\n/).reduce((total, paragraph) => {
+    const words = paragraph.split(/\s+/).filter(Boolean);
+    if (!words.length) return total + 1;
+    let lines = 1;
+    let line = '';
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (line && context.measureText(candidate).width > width) {
+        lines += 1;
+        line = word;
+      } else line = candidate;
+    }
+    return total + lines;
+  }, 0);
 }
 
 function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
@@ -724,14 +728,69 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     const axisStart = Math.floor(earliest / tickMs) * tickMs;
     const axisEnd = Math.ceil(latest / tickMs) * tickMs;
     const totalMinutes = Math.max(30, (axisEnd - axisStart) / 60_000);
-    const pixelsPerMinute = Math.min(6, Math.max(3, 1_500 / totalMinutes));
-    for (const item of items) item.visualHeight = Math.max(1, ((item.end - item.start) / 60_000) * pixelsPerMinute);
-    const chartHeight = Math.max(250, totalMinutes * pixelsPerMinute + 14);
+    const pixelsPerMinute = Math.min(1.5, Math.max(0.75, 375 / totalMinutes));
+    const points = [...new Set([axisStart, axisEnd, ...items.flatMap(item => [item.start, item.end])])].sort((a, b) => a - b);
+    const segments = points.slice(0, -1).map((start, index) => ({ start, end: points[index + 1], pixels: ((points[index + 1] - start) / 60_000) * pixelsPerMinute }));
+    const segmentIndex = new Map(points.map((point, index) => [point, index]));
+    const bottomsByRecipe = new Map();
+    const sorted = [...items].sort((a, b) => a.start - b.start || a.task.position - b.task.position);
+    for (const item of sorted) {
+      const laneBottoms = bottomsByRecipe.get(item.task.recipeId) ?? [];
+      let track = laneBottoms.findIndex(bottom => bottom <= item.start);
+      if (track < 0) track = laneBottoms.length;
+      laneBottoms[track] = item.end;
+      bottomsByRecipe.set(item.task.recipeId, laneBottoms);
+      item.track = track;
+    }
+    const columnWidth = Math.max(240, (workspace.clientWidth - 78) / orderedRecipeColumns.length);
+    const fontFamily = getComputedStyle(workspace).fontFamily || 'sans-serif';
+    for (const item of items) {
+      const task = item.task;
+      const trackCount = Math.max(1, bottomsByRecipe.get(task.recipeId)?.length ?? 1);
+      const textWidth = Math.max(24, columnWidth / trackCount - 26);
+      const titleLines = ganttWrappedLines(task.title, textWidth, `700 10px ${fontFamily}`);
+      const timeLabel = `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`;
+      const timeLines = ganttWrappedLines(timeLabel, textWidth, `700 9px ${fontFamily}`);
+      const detail = [durationLabel(task), task.engagement === 'passive' ? 'Passive wait' : 'Active work'];
+      if (task.ovenTemperaturesF?.length) detail.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
+      else if (task.ovenTemperatureF) detail.push(`Oven ${task.ovenTemperatureF}°F`);
+      const detailLines = state.scheduleMode === 'detailed' ? ganttWrappedLines(detail.join(' · '), textWidth, `400 8px ${fontFamily}`) : 0;
+      const conflictLines = task.conflicts?.length || task.scheduleState === 'conflict' ? ganttWrappedLines('Needs attention', textWidth, `800 8px ${fontFamily}`) : 0;
+      item.minimumHeight = 12 + timeLines * 11 + titleLines * 13 + detailLines * 10 + conflictLines * 10 + (state.scheduleMode === 'detailed' ? 11 : 6);
+    }
+    for (let pass = 0; pass < 30; pass += 1) {
+      let changed = false;
+      for (const item of items) {
+        const first = segmentIndex.get(item.start);
+        const last = segmentIndex.get(item.end);
+        const covered = segments.slice(first, last);
+        const current = covered.reduce((sum, segment) => sum + segment.pixels, 0);
+        if (current + 0.5 >= item.minimumHeight || !covered.length) continue;
+        const base = covered.reduce((sum, segment) => sum + (segment.end - segment.start), 0);
+        const deficit = item.minimumHeight - current;
+        for (const segment of covered) segment.pixels += deficit * ((segment.end - segment.start) / base);
+        changed = true;
+      }
+      if (!changed) break;
+    }
+    const yByTime = new Map([[axisStart, 0]]);
+    let chartHeight = 0;
+    for (const segment of segments) {
+      chartHeight += segment.pixels;
+      yByTime.set(segment.end, chartHeight);
+    }
+    chartHeight = Math.max(250, chartHeight + 14);
+    const yAt = value => {
+      if (yByTime.has(value)) return yByTime.get(value);
+      const index = segments.findIndex(segment => value >= segment.start && value <= segment.end);
+      if (index < 0) return value < axisStart ? 0 : chartHeight;
+      const segment = segments[index];
+      return yByTime.get(segment.start) + segment.pixels * ((value - segment.start) / (segment.end - segment.start));
+    };
     const chart = makeElement('div', `gantt-chart${state.scheduleMode === 'detailed' ? ' is-detailed' : ' is-overview'}`);
     chart.setAttribute('role', 'group');
     chart.setAttribute('aria-label', `Cook schedule, ${state.scheduleTimeMode === 'countdown' ? 'countdown to serving' : 'clock time'}`);
     chart.style.setProperty('--gantt-height', `${chartHeight}px`);
-    chart.style.setProperty('--gantt-tick-height', `${30 * pixelsPerMinute}px`);
     chart.style.setProperty('--gantt-columns', orderedRecipeColumns.length);
 
     const header = makeElement('div', 'gantt-header');
@@ -744,7 +803,7 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     axis.style.height = `${chartHeight}px`;
     for (let tick = axisStart; tick <= axisEnd; tick += tickMs) {
       const tickElement = makeElement('span', `gantt-axis-tick${tick === axisStart ? ' is-first' : ''}`, scheduleTimeLabel(tick, serveAtMs));
-      tickElement.style.top = `${((tick - axisStart) / 60_000) * pixelsPerMinute}px`;
+      tickElement.style.top = `${yAt(tick)}px`;
       axis.append(tickElement);
     }
     body.append(axis);
@@ -754,56 +813,38 @@ function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
     const plotLanes = new Map();
     for (const [recipeId] of orderedRecipeColumns) {
       const lane = makeElement('div', 'gantt-lane');
-      lane.style.setProperty('--gantt-tick-height', `${30 * pixelsPerMinute}px`);
       plotLanes.set(recipeId, lane);
       plot.append(lane);
     }
-    const serveY = ((serveAtMs - axisStart) / 60_000) * pixelsPerMinute;
+    for (let tick = axisStart; tick <= axisEnd; tick += tickMs) {
+      const gridline = makeElement('div', 'gantt-gridline');
+      gridline.style.top = `${yAt(tick)}px`;
+      plot.append(gridline);
+    }
+    const serveY = yAt(serveAtMs);
     const serveLine = makeElement('div', 'gantt-serve-line');
     serveLine.style.top = `${serveY}px`;
     serveLine.append(makeElement('span', '', `Serve · ${state.scheduleTimeMode === 'countdown' ? '0' : formatClock(serveAtMs)}`));
     plot.append(serveLine);
 
-    const bottomsByRecipe = new Map();
-    const sorted = [...items].sort((a, b) => a.start - b.start || a.task.position - b.task.position);
     if (!state.scheduleSelectedTaskId || !scheduled.some(task => task.id === state.scheduleSelectedTaskId)) state.scheduleSelectedTaskId = sorted[0]?.task.id ?? null;
     for (const item of sorted) {
       const recipeId = item.task.recipeId;
-      const top = ((item.start - axisStart) / 60_000) * pixelsPerMinute;
-      const laneBottoms = bottomsByRecipe.get(recipeId) ?? [];
-      let track = laneBottoms.findIndex(bottom => bottom <= top + 0.01);
-      if (track < 0) track = laneBottoms.length;
-      laneBottoms[track] = top + item.visualHeight;
-      bottomsByRecipe.set(recipeId, laneBottoms);
-      item.top = top;
-      item.track = track;
-    }
-    for (const item of sorted) {
-      const recipeId = item.task.recipeId;
       const task = item.task;
-      const block = makeElement('button', `gantt-task${task.engagement === 'passive' ? ' is-passive' : ' is-active-work'}${item.visualHeight < 42 ? ' is-compact' : ''}${item.visualHeight < 18 ? ' is-tiny' : ''}${task.scheduleState === 'conflict' || task.conflicts?.length ? ' has-conflict' : ''}${state.scheduleSelectedTaskId === task.id ? ' is-selected' : ''}`);
+      const block = makeElement('button', `gantt-task${task.engagement === 'passive' ? ' is-passive' : ' is-active-work'}${task.scheduleState === 'conflict' || task.conflicts?.length ? ' has-conflict' : ''}${state.scheduleSelectedTaskId === task.id ? ' is-selected' : ''}`);
       block.type = 'button';
       block.dataset.action = 'schedule-task-select';
       block.dataset.taskId = task.id;
       block.title = `${task.title} · ${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`;
       block.setAttribute('aria-pressed', String(state.scheduleSelectedTaskId === task.id));
       const trackCount = Math.max(bottomsByRecipe.get(recipeId)?.length ?? 1, 1);
-      block.style.top = `${item.top}px`;
-      block.style.height = `${item.visualHeight}px`;
+      block.style.top = `${yAt(item.start)}px`;
+      block.style.height = `${yAt(item.end) - yAt(item.start)}px`;
       block.style.left = `calc(${item.track * 100 / trackCount}% + 3px)`;
       block.style.width = `calc(${100 / trackCount}% - 6px)`;
-      const columnWidth = Math.max(180, (workspace.clientWidth - 78) / orderedRecipeColumns.length);
-      const barWidth = Math.max(80, columnWidth / trackCount - 12);
-      const showTime = item.visualHeight >= 38;
-      const showDetails = state.scheduleMode === 'detailed' && item.visualHeight >= 52;
-      if (showTime) block.append(makeElement('span', 'gantt-task-time', `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`));
-      const verticalPadding = item.visualHeight < 24 ? 2 : item.visualHeight < 42 ? 4 : 10;
-      const availableTitleHeight = item.visualHeight - verticalPadding - (showTime ? 14 : 0) - (showDetails ? 12 : 0);
-      const titleLines = Math.max(0, Math.floor(availableTitleHeight / 13));
-      const charactersPerLine = Math.max(10, Math.floor((barWidth - 16) / 6.5));
-      const titleText = ganttTaskTitle(task.title, charactersPerLine * Math.min(titleLines, 3));
-      if (titleText) block.append(makeElement('strong', 'gantt-task-title', titleText));
-      if (showDetails) {
+      block.append(makeElement('span', 'gantt-task-time', `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`));
+      block.append(makeElement('strong', 'gantt-task-title', task.title));
+      if (state.scheduleMode === 'detailed') {
         const detail = [durationLabel(task), task.engagement === 'passive' ? 'Passive wait' : 'Active work'];
         if (task.ovenTemperaturesF?.length) detail.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
         else if (task.ovenTemperatureF) detail.push(`Oven ${task.ovenTemperatureF}°F`);
