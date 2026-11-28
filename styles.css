@@ -243,6 +243,7 @@ h2 { margin: 0; font: 700 23px/1.3 'Manrope', sans-serif; letter-spacing: -.65px
 .schedule-task-meta { margin: 0 0 4px; color: var(--ink-faint); font-size: 9px; }
 .schedule-task-time { margin: 4px 0 0; color: #52735a; font-size: 10px; font-weight: 700; }
 .schedule-task-title { display: block; color: #354239; font-size: 11px; line-height: 1.5; }
+.recommended-prep-badge { display: inline-block; margin-top: 5px; padding: 3px 7px; border-radius: 5px; color: #617449; background: #eff2df; font-size: 9px; font-weight: 700; }
 .schedule-task-detail { margin: 5px 0 0; color: #707c73; font-size: 9px; }
 .schedule-conflict-label { margin: 5px 0 0; color: #a04d3e; font-size: 9px; font-weight: 700; line-height: 1.45; }
 .schedule-warning-label { margin: 5px 0 0; color: #8a6831; font-size: 9px; }

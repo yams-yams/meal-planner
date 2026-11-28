@@ -609,10 +609,12 @@ function renderTaskCard(task, allTasks = []) {
   const info = makeElement('div', 'schedule-task-info');
   const eyebrow = makeElement('p', 'schedule-task-meta', `${task.recipeTitle} · ${task.section} · ${task.engagement === 'passive' ? 'Passive wait' : 'Active work'}`);
   info.append(eyebrow, makeElement('strong', 'schedule-task-title', task.title));
+  if (task.recommendedPrep && task.session === 'Cook') info.append(makeElement('span', 'recommended-prep-badge', 'Recommended Prep'));
   if (task.startAt && task.endAt) info.append(makeElement('p', 'schedule-task-time', `${formatClock(task.startAt)}–${formatClock(task.endAt)}`));
   const details = [durationLabel(task)];
   if (task.ovenTemperaturesF?.length) details.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
   else if (task.ovenTemperatureF) details.push(`Oven ${task.ovenTemperatureF}°F`);
+  if (Number.isFinite(task.elapsedDurationMinutes)) details.push(`${Math.round(task.elapsedDurationMinutes)} min elapsed wait`);
   if (task.checkpoint) details.push('Checkpoint');
   info.append(makeElement('p', 'schedule-task-detail', details.join(' · ')));
   if (task.conflicts?.length) {
@@ -622,6 +624,8 @@ function renderTaskCard(task, allTasks = []) {
       prerequisite: 'A prerequisite finishes after this step starts',
       'prep-session': 'Falls outside the Prep Session',
       'serve-time': 'Finishes after serving time',
+      'wait-minimum': 'Elapsed wait is shorter than the source minimum',
+      'wait-maximum': 'Elapsed wait exceeds the source maximum',
     })[conflict.type] ?? conflict.type);
     info.append(makeElement('p', 'schedule-conflict-label', [...new Set(labels)].join(' · ')));
   } else if (task.scheduleState === 'conflict') {
@@ -645,19 +649,52 @@ function renderTaskCard(task, allTasks = []) {
   return article;
 }
 
+function overviewGroupLabel(task) {
+  if (task.section && task.section !== 'Main') return task.section;
+  const text = `${task.title} ${task.recipeTitle}`.toLowerCase();
+  if (/marinat/.test(text)) return 'Marinate';
+  if (/dough|pastry/.test(text) && /chill|refrigerat|rest/.test(text)) return 'Chill the dough';
+  if (/crust/.test(text) && /chill|refrigerat|cool/.test(text)) return 'Chill the crust';
+  if (/oven|bake|roast/.test(text)) return 'Bake';
+  if (/dough|pastry/.test(text) && /mix|combine|form/.test(text)) return 'Make the dough';
+  if (/dough|pastry|pie/.test(text) && /roll|shape|disk/.test(text)) return 'Shape the crust';
+  if (/dough|pastry/.test(text)) return 'Make the dough';
+  if (/gravy|sauce/.test(text)) return 'Make the sauce';
+  if (/pasta|noodle/.test(text)) return 'Cook the pasta';
+  if (/apple|fruit/.test(text) && /peel|core|slice|filling/.test(text)) return 'Prepare the filling';
+  if (/assemble|lattice|combine|transfer|brush/.test(text)) return 'Assemble';
+  if (/chill|refrigerat|cool|rest|stand|marinat/.test(text)) return 'Wait and cool';
+  if (/cut|carve|serve/.test(text)) return 'Finish and serve';
+  if (/chop|dice|slice|peel|grate|season/.test(text)) return 'Prepare ingredients';
+  return task.section || 'Cooking steps';
+}
+
 function appendScheduleOverview(workspace, tasks, dinner, allTasks) {
   const active = tasks.filter(task => !task.alreadyPrepared);
-  const groups = new Map();
+  const recipes = new Map();
   for (const task of active) {
-    const key = `${task.recipeId}|${task.section}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(task);
+    if (!recipes.has(task.recipeId)) recipes.set(task.recipeId, []);
+    recipes.get(task.recipeId).push(task);
   }
-  const segments = [...groups.values()].map(steps => {
+  const groups = [];
+  for (const steps of recipes.values()) {
+    const ordered = [...steps].sort((a, b) => a.position - b.position);
+    let current = null;
+    for (const task of ordered) {
+      const label = overviewGroupLabel(task);
+      if (!current || current.label !== label) {
+        current = { label, steps: [] };
+        groups.push(current);
+      }
+      current.steps.push(task);
+    }
+  }
+  const segments = groups.map(group => {
+    const steps = group.steps;
     const startAt = steps.map(task => new Date(task.startAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.min(a, b), Infinity);
     const endAt = steps.map(task => new Date(task.endAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
     const first = steps[0];
-    return { steps: [...steps].sort((a, b) => a.position - b.position), startAt, endAt, recipeId: first.recipeId, section: first.section, title: first.section === 'Main' ? first.recipeTitle : `${first.recipeTitle} · ${first.section}` };
+    return { steps: [...steps].sort((a, b) => a.position - b.position), startAt, endAt, recipeId: first.recipeId, section: first.section, title: `${first.recipeTitle} · ${group.label}` };
   }).sort((a, b) => a.startAt - b.startAt);
   for (const segment of segments) {
     segment.overlaps = segments.some(other => other !== segment && segment.startAt < other.endAt && other.startAt < segment.endAt);
