@@ -15,6 +15,8 @@ const state = {
   recipes: [],
   activeStoreFilter: 'all',
   scheduleMode: 'overview',
+  scheduleTimeMode: 'clock',
+  scheduleSelectedTaskId: null,
 };
 
 const elements = {
@@ -616,13 +618,20 @@ function formatClock(value) {
   return date && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date) : 'Time not set';
 }
 
+function taskScheduleTime(value) {
+  if (state.activeView !== 'cook') return formatClock(value);
+  const dinner = state.dinners.find(item => item.id === state.selectedDinnerId);
+  const serveAt = dinner ? new Date(dinnerServeAt(dinner)).getTime() : NaN;
+  return Number.isFinite(serveAt) ? scheduleTimeLabel(new Date(value).getTime(), serveAt) : formatClock(value);
+}
+
 function renderTaskCard(task, allTasks = []) {
   const article = makeElement('article', `schedule-task${task.scheduleState === 'conflict' ? ' has-conflict' : ''}${task.alreadyPrepared ? ' is-prepared' : ''}`);
   const info = makeElement('div', 'schedule-task-info');
   const eyebrow = makeElement('p', 'schedule-task-meta', `${task.recipeTitle} · ${task.section} · ${task.engagement === 'passive' ? 'Passive wait' : 'Active work'}`);
   info.append(eyebrow, makeElement('strong', 'schedule-task-title', task.title));
   if (task.recommendedPrep && task.session === 'Cook') info.append(makeElement('span', 'recommended-prep-badge', 'Recommended Prep'));
-  if (task.startAt && task.endAt) info.append(makeElement('p', 'schedule-task-time', `${formatClock(task.startAt)}–${formatClock(task.endAt)}`));
+  if (task.startAt && task.endAt) info.append(makeElement('p', 'schedule-task-time', `${taskScheduleTime(task.startAt)}–${taskScheduleTime(task.endAt)}`));
   const details = [durationLabel(task)];
   if (task.ovenTemperaturesF?.length) details.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
   else if (task.ovenTemperatureF) details.push(`Oven ${task.ovenTemperatureF}°F`);
@@ -646,7 +655,7 @@ function renderTaskCard(task, allTasks = []) {
   for (const warning of task.warnings ?? []) info.append(makeElement('p', 'schedule-warning-label', warning));
   const successors = allTasks.filter(candidate => candidate.prerequisiteIds?.includes(task.id));
   const downstream = successors.find(candidate => candidate.session === 'Cook' && !candidate.alreadyPrepared);
-  if (task.session === 'Prep' && downstream) info.append(makeElement('p', 'prerequisite-note', `Needed before ${formatClock(downstream.startAt)} in Cook`));
+  if (task.session === 'Prep' && downstream) info.append(makeElement('p', 'prerequisite-note', `Needed before ${taskScheduleTime(downstream.startAt)} in Cook`));
   const controls = makeElement('div', 'schedule-task-controls');
   if (task.alreadyPrepared) controls.append(makeElement('span', 'prepared-label', 'Already prepared'));
   else {
@@ -661,75 +670,149 @@ function renderTaskCard(task, allTasks = []) {
   return article;
 }
 
-function overviewGroupLabel(task) {
-  if (task.section && task.section !== 'Main') return task.section;
-  const text = `${task.title} ${task.recipeTitle}`.toLowerCase();
-  if (/marinat/.test(text)) return 'Marinate';
-  if (/dough|pastry/.test(text) && /chill|refrigerat|rest/.test(text)) return 'Chill the dough';
-  if (/crust/.test(text) && /chill|refrigerat|cool/.test(text)) return 'Chill the crust';
-  if (/oven|bake|roast/.test(text)) return 'Bake';
-  if (/dough|pastry/.test(text) && /mix|combine|form/.test(text)) return 'Make the dough';
-  if (/dough|pastry|pie/.test(text) && /roll|shape|disk/.test(text)) return 'Shape the crust';
-  if (/dough|pastry/.test(text)) return 'Make the dough';
-  if (/gravy|sauce/.test(text)) return 'Make the sauce';
-  if (/pasta|noodle/.test(text)) return 'Cook the pasta';
-  if (/apple|fruit/.test(text) && /peel|core|slice|filling/.test(text)) return 'Prepare the filling';
-  if (/assemble|lattice|combine|transfer|brush/.test(text)) return 'Assemble';
-  if (/chill|refrigerat|cool|rest|stand|marinat/.test(text)) return 'Wait and cool';
-  if (/cut|carve|serve/.test(text)) return 'Finish and serve';
-  if (/chop|dice|slice|peel|grate|season/.test(text)) return 'Prepare ingredients';
-  return task.section || 'Cooking steps';
+function countdownLabel(value, serveAtMs) {
+  const difference = serveAtMs - value;
+  const totalMinutes = Math.round(Math.abs(difference) / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  const amount = [hours ? `${hours}h` : '', minutes || !hours ? `${minutes}m` : ''].filter(Boolean).join(' ');
+  return difference > 30_000 ? `−${amount}` : difference < -30_000 ? `+${amount}` : '0 · Serve';
 }
 
-function appendScheduleOverview(workspace, tasks, dinner, allTasks) {
-  const active = tasks.filter(task => !task.alreadyPrepared);
-  const recipes = new Map();
-  for (const task of active) {
-    if (!recipes.has(task.recipeId)) recipes.set(task.recipeId, []);
-    recipes.get(task.recipeId).push(task);
-  }
-  const groups = [];
-  for (const steps of recipes.values()) {
-    const ordered = [...steps].sort((a, b) => a.position - b.position);
-    let current = null;
-    for (const task of ordered) {
-      const label = overviewGroupLabel(task);
-      if (!current || current.label !== label) {
-        current = { label, steps: [] };
-        groups.push(current);
+function scheduleTimeLabel(value, serveAtMs) {
+  return state.scheduleTimeMode === 'countdown' ? countdownLabel(value, serveAtMs) : formatClock(value);
+}
+
+function appendScheduleGantt(workspace, tasks, dinner, allTasks) {
+  const scheduled = tasks.filter(task => !task.alreadyPrepared && task.startAt && task.endAt && Number.isFinite(new Date(task.startAt).getTime()) && Number.isFinite(new Date(task.endAt).getTime()));
+  const prepared = tasks.filter(task => task.alreadyPrepared);
+  if (!scheduled.length) {
+    workspace.append(makeElement('p', 'schedule-empty', prepared.length ? 'Every step in this schedule is already prepared.' : 'No scheduled steps have a time yet.'));
+  } else {
+    const recipeColumns = new Map();
+    for (const task of scheduled) {
+      if (!recipeColumns.has(task.recipeId)) recipeColumns.set(task.recipeId, { title: task.recipeTitle, tasks: [] });
+      recipeColumns.get(task.recipeId).tasks.push(task);
+    }
+    const firstSequence = column => Math.min(...column.tasks.map(task => Number(task.sequence ?? task.position ?? 0)));
+    const orderedRecipeColumns = [...recipeColumns.entries()].sort((a, b) => firstSequence(a[1]) - firstSequence(b[1]));
+    const serveAtMs = new Date(dinnerServeAt(dinner)).getTime();
+    const minBlockHeight = state.scheduleMode === 'detailed' ? 72 : 48;
+    const items = scheduled.map(task => ({
+      task,
+      start: new Date(task.startAt).getTime(),
+      end: new Date(task.endAt).getTime(),
+      visualHeight: Math.max(minBlockHeight, Number(task.plannedDurationMinutes || 1) * 2.5),
+    }));
+    const earliest = Math.min(...items.map(item => item.start));
+    const latest = Math.max(serveAtMs, ...items.map(item => item.end));
+    const tickMs = 30 * 60_000;
+    const axisStart = Math.floor(earliest / tickMs) * tickMs;
+    const axisEnd = Math.ceil(latest / tickMs) * tickMs;
+    const totalMinutes = Math.max(30, (axisEnd - axisStart) / 60_000);
+    const pixelsPerMinute = Math.min(6, Math.max(3, 1_500 / totalMinutes));
+    const chartHeight = Math.max(250, totalMinutes * pixelsPerMinute + 14);
+    const chart = makeElement('div', `gantt-chart${state.scheduleMode === 'detailed' ? ' is-detailed' : ' is-overview'}`);
+    chart.setAttribute('role', 'group');
+    chart.setAttribute('aria-label', `Cook schedule, ${state.scheduleTimeMode === 'countdown' ? 'countdown to serving' : 'clock time'}`);
+    chart.style.setProperty('--gantt-height', `${chartHeight}px`);
+    chart.style.setProperty('--gantt-tick-height', `${30 * pixelsPerMinute}px`);
+    chart.style.setProperty('--gantt-columns', orderedRecipeColumns.length);
+
+    const header = makeElement('div', 'gantt-header');
+    header.append(makeElement('div', 'gantt-time-heading', state.scheduleTimeMode === 'countdown' ? 'To serve' : 'Time'));
+    for (const [, column] of orderedRecipeColumns) header.append(makeElement('div', 'gantt-recipe-heading', column.title));
+    chart.append(header);
+
+    const body = makeElement('div', 'gantt-body');
+    const axis = makeElement('div', 'gantt-axis');
+    axis.style.height = `${chartHeight}px`;
+    for (let tick = axisStart; tick <= axisEnd; tick += tickMs) {
+      const tickElement = makeElement('span', `gantt-axis-tick${tick === axisStart ? ' is-first' : ''}`, scheduleTimeLabel(tick, serveAtMs));
+      tickElement.style.top = `${((tick - axisStart) / 60_000) * pixelsPerMinute}px`;
+      axis.append(tickElement);
+    }
+    body.append(axis);
+
+    const plot = makeElement('div', 'gantt-plot');
+    plot.style.height = `${chartHeight}px`;
+    const plotLanes = new Map();
+    for (const [recipeId] of orderedRecipeColumns) {
+      const lane = makeElement('div', 'gantt-lane');
+      lane.style.setProperty('--gantt-tick-height', `${30 * pixelsPerMinute}px`);
+      plotLanes.set(recipeId, lane);
+      plot.append(lane);
+    }
+    const serveY = ((serveAtMs - axisStart) / 60_000) * pixelsPerMinute;
+    const serveLine = makeElement('div', 'gantt-serve-line');
+    serveLine.style.top = `${serveY}px`;
+    serveLine.append(makeElement('span', '', `Serve · ${state.scheduleTimeMode === 'countdown' ? '0' : formatClock(serveAtMs)}`));
+    plot.append(serveLine);
+
+    const bottomsByRecipe = new Map();
+    const sorted = [...items].sort((a, b) => a.start - b.start || a.task.position - b.task.position);
+    if (!state.scheduleSelectedTaskId || !scheduled.some(task => task.id === state.scheduleSelectedTaskId)) state.scheduleSelectedTaskId = sorted[0]?.task.id ?? null;
+    for (const item of sorted) {
+      const recipeId = item.task.recipeId;
+      const top = ((item.start - axisStart) / 60_000) * pixelsPerMinute;
+      const laneBottoms = bottomsByRecipe.get(recipeId) ?? [];
+      let track = laneBottoms.findIndex(bottom => bottom + 4 <= top);
+      if (track < 0) track = laneBottoms.length;
+      laneBottoms[track] = top + item.visualHeight;
+      bottomsByRecipe.set(recipeId, laneBottoms);
+      item.top = top;
+      item.track = track;
+    }
+    for (const item of sorted) {
+      const recipeId = item.task.recipeId;
+      const task = item.task;
+      const block = makeElement('button', `gantt-task${task.engagement === 'passive' ? ' is-passive' : ' is-active-work'}${task.scheduleState === 'conflict' || task.conflicts?.length ? ' has-conflict' : ''}${state.scheduleSelectedTaskId === task.id ? ' is-selected' : ''}`);
+      block.type = 'button';
+      block.dataset.action = 'schedule-task-select';
+      block.dataset.taskId = task.id;
+      block.title = `${task.title} · ${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`;
+      block.setAttribute('aria-pressed', String(state.scheduleSelectedTaskId === task.id));
+      const trackCount = Math.max(bottomsByRecipe.get(recipeId)?.length ?? 1, 1);
+      block.style.top = `${item.top}px`;
+      block.style.height = `${item.visualHeight}px`;
+      block.style.left = `calc(${item.track * 100 / trackCount}% + 3px)`;
+      block.style.width = `calc(${100 / trackCount}% - 6px)`;
+      block.append(makeElement('span', 'gantt-task-time', `${scheduleTimeLabel(item.start, serveAtMs)}–${scheduleTimeLabel(item.end, serveAtMs)}`));
+      block.append(makeElement('strong', 'gantt-task-title', task.title));
+      if (state.scheduleMode === 'detailed') {
+        const detail = [durationLabel(task), task.engagement === 'passive' ? 'Passive wait' : 'Active work'];
+        if (task.ovenTemperaturesF?.length) detail.push(`Oven ${[...new Set(task.ovenTemperaturesF)].map(value => `${value}°F`).join(' → ')}`);
+        else if (task.ovenTemperatureF) detail.push(`Oven ${task.ovenTemperatureF}°F`);
+        block.append(makeElement('span', 'gantt-task-detail', detail.join(' · ')));
       }
-      current.steps.push(task);
+      if (task.conflicts?.length || task.scheduleState === 'conflict') block.append(makeElement('span', 'gantt-task-conflict', 'Needs attention'));
+      plotLanes.get(recipeId).append(block);
+    }
+    body.append(plot);
+    chart.append(body);
+    const legend = makeElement('div', 'gantt-legend');
+    for (const [className, label] of [['active', 'Active work'], ['passive', 'Passive wait'], ['conflict', 'Conflict'], ['serve', 'Serve time']]) {
+      const item = makeElement('span', 'gantt-legend-item');
+      item.append(makeElement('i', `gantt-legend-swatch is-${className}`), makeElement('span', '', label));
+      legend.append(item);
+    }
+    workspace.append(legend);
+    workspace.append(chart);
+
+    const selected = scheduled.find(task => task.id === state.scheduleSelectedTaskId);
+    if (selected) {
+      const details = makeElement('section', 'gantt-task-details');
+      details.append(makeElement('h4', '', `Edit step · ${selected.title}`));
+      details.append(renderTaskCard(selected, allTasks));
+      workspace.append(details);
     }
   }
-  const segments = groups.map(group => {
-    const steps = group.steps;
-    const startAt = steps.map(task => new Date(task.startAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.min(a, b), Infinity);
-    const endAt = steps.map(task => new Date(task.endAt).getTime()).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
-    const first = steps[0];
-    return { steps: [...steps].sort((a, b) => a.position - b.position), startAt, endAt, recipeId: first.recipeId, section: first.section, title: `${first.recipeTitle} · ${group.label}` };
-  }).sort((a, b) => a.startAt - b.startAt);
-  for (const segment of segments) {
-    segment.overlaps = segments.some(other => other !== segment && segment.startAt < other.endAt && other.startAt < segment.endAt);
-    const disclosure = makeElement('details', 'overview-segment');
-    const summary = makeElement('summary', 'overview-segment-summary');
-    const time = segment.startAt === Infinity ? 'Time not set' : `${formatClock(segment.startAt)}–${formatClock(segment.endAt)}`;
-    summary.append(makeElement('span', 'overview-segment-time', time));
-    const title = makeElement('span', 'overview-segment-title', segment.title);
-    const meta = makeElement('span', 'overview-segment-meta', `${segment.steps.length} step${segment.steps.length === 1 ? '' : 's'}${segment.overlaps ? ' · overlaps another dish' : ''}`);
-    summary.append(title, meta); disclosure.append(summary);
-    for (const task of segment.steps) disclosure.append(renderTaskCard(task, allTasks));
-    workspace.append(disclosure);
-  }
-  const prepared = tasks.filter(task => task.alreadyPrepared);
+
   if (prepared.length) {
     const disclosure = makeElement('details', 'prepared-segment');
     disclosure.append(makeElement('summary', '', `${prepared.length} step${prepared.length === 1 ? '' : 's'} already prepared`));
     for (const task of prepared) disclosure.append(renderTaskCard(task, allTasks));
     workspace.append(disclosure);
-  }
-  if (dinner.date && dinner.serveTime) {
-    const marker = new Date(`${dinner.date}T${dinner.serveTime}:00`);
-    workspace.append(makeElement('div', 'serve-marker', `Serve · ${formatClock(marker)}`));
   }
 }
 
@@ -751,15 +834,29 @@ async function renderSchedule(dinner, view) {
     const heading = makeElement('div', 'schedule-heading');
     const titleCopy = makeElement('div');
     titleCopy.append(makeElement('h3', '', view === 'prep' ? 'Prep Session' : 'Cook schedule'));
-    titleCopy.append(makeElement('p', '', 'Drafted from recipe steps. Estimates are labeled; change a start time or move work to adjust the plan.'));
+    titleCopy.append(makeElement('p', '', view === 'cook'
+      ? 'Each recipe has its own column on a shared vertical time axis. Select a step to edit it; switch between clock time and countdown to serving.'
+      : 'Drafted from recipe steps. Estimates are labeled; change a start time or move work to adjust the plan.'));
     heading.append(titleCopy);
     if (view === 'cook') {
-      const modes = makeElement('div', 'schedule-modes');
-      for (const [mode, label] of [['overview', 'Overview'], ['detailed', 'Detailed']]) {
-        const button = makeElement('button', `schedule-mode${state.scheduleMode === mode ? ' is-active' : ''}`, label);
-        button.type = 'button'; button.dataset.action = 'schedule-mode'; button.dataset.mode = mode; modes.append(button);
+      const controls = makeElement('div', 'schedule-view-controls');
+      for (const [label, action, activeMode, choices] of [
+        ['View', 'schedule-mode', state.scheduleMode, [['overview', 'Overview'], ['detailed', 'Detailed']]],
+        ['Time', 'schedule-time-mode', state.scheduleTimeMode, [['clock', 'Clock time'], ['countdown', 'Countdown']]],
+      ]) {
+        const group = makeElement('div', 'schedule-switch-group');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', `${label} mode`);
+        group.append(makeElement('span', 'schedule-switch-label', label));
+        const modes = makeElement('div', 'schedule-modes');
+        for (const [mode, buttonLabel] of choices) {
+          const button = makeElement('button', `schedule-mode${activeMode === mode ? ' is-active' : ''}`, buttonLabel);
+          button.type = 'button'; button.dataset.action = action; button.dataset.mode = mode; button.setAttribute('aria-pressed', String(activeMode === mode)); modes.append(button);
+        }
+        group.append(modes);
+        controls.append(group);
       }
-      heading.append(modes);
+      heading.append(controls);
     }
     workspace.append(heading);
 
@@ -781,7 +878,7 @@ async function renderSchedule(dinner, view) {
       workspace.append(makeElement('p', 'schedule-empty', recipes.length ? 'No steps in this schedule yet. Move a step here from its session control.' : 'Add a recipe with directions to start a cooking plan.'));
       return;
     }
-    if (view === 'cook' && state.scheduleMode === 'overview') appendScheduleOverview(workspace, shown, dinner, schedule);
+    if (view === 'cook') appendScheduleGantt(workspace, shown, dinner, schedule);
     else for (const task of shown) workspace.append(renderTaskCard(task, schedule));
   } catch (error) {
     if (state.selectedDinnerId !== dinnerId || state.activeView !== view) return;
@@ -1018,6 +1115,14 @@ async function handleClick(event) {
     }
     if (action === 'schedule-mode') {
       state.scheduleMode = actionTarget.dataset.mode;
+      await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
+    }
+    if (action === 'schedule-time-mode') {
+      state.scheduleTimeMode = actionTarget.dataset.mode;
+      await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
+    }
+    if (action === 'schedule-task-select') {
+      state.scheduleSelectedTaskId = actionTarget.dataset.taskId;
       await renderSchedule(state.dinners.find(item => item.id === state.selectedDinnerId), state.activeView);
     }
   }
